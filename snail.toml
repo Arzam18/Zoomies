@@ -1,0 +1,3 @@
+main = "src/main.snail"
+output = "build/zoomies.exe"
+pgo = "bench 13"

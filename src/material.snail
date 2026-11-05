@@ -1,0 +1,7 @@
+const PawnValue = 100
+const KnightValue = 320
+const BishopValue = 330
+const RookValue = 500
+const QueenValue = 900
+
+const KindValue = [0, PawnValue, KnightValue, BishopValue, RookValue, QueenValue, 0]

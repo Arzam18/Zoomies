@@ -1,0 +1,227 @@
+use board
+use keys
+
+fn back_rank[us: Side]() -> int
+    return us == White ? 0 : 56
+
+@inline
+fn castle_index(side: Side, kind: MoveKind) -> int
+    return side << 1 | (kind == CastleKingside ? 0 : 1)
+
+extend Board
+    @inline
+    fn make_keyed[us: Side](move: Move, next_key: u64)
+        let clock = resets_clock(move) ? 0 : history[ply].clock + 1
+        make_unhashed(move)
+        history[ply].key = next_key
+        history[ply].clock = clock
+        key = next_key
+
+    @inline
+    fn make[us: Side](move: Move)
+        make_keyed(move, key_after(move))
+
+    fn play(move: Move)
+        make[side](move)
+
+    @inline
+    fn unmake[us: Side](move: Move)
+        unmake_unhashed(move)
+        key = history[ply].key
+
+    @inline
+    fn make_unhashed[us: Side](move: Move)
+        if nnue != null: nnue_on_play(self, us, move)
+        let from = move.from
+        let to = move.to
+        let kind = move.kind
+        let next = enter_ply(from, to)
+        if kind == Quiet
+            relocate(from, to)
+        elif kind == Capture
+            let victim = squares[to]
+            next.captured = victim
+            clear_bits(victim, to)
+            relocate(from, to)
+        else
+            make_special(move, next)
+
+    @inline
+    fn unmake_unhashed[us: Side](move: Move)
+        let from = move.from
+        let to = move.to
+        let kind = move.kind
+        if kind == Quiet
+            relocate(to, from)
+        elif kind == Capture
+            relocate(to, from)
+            put(history[ply].captured, to)
+        else
+            unmake_special(move)
+        ply -= 1
+        side = us
+
+    @inline
+    fn resets_clock(move: Move) -> bool
+        return move.is_capture or squares[move.from].kind == Pawn
+
+    @inline
+    fn enter_ply[us: Side](from: Square, to: Square) -> *PlyState
+        let current = &history[ply]
+        let next = &history[ply + 1]
+        next.castling = current.castling & ~(castle_clear[from] | castle_clear[to])
+        next.en_passant = Square.none
+        next.captured = NoPiece
+        ply += 1
+        side = us.other
+        return next
+
+    @noinline
+    fn make_special[us: Side](move: Move, next: *PlyState)
+        let from = move.from
+        let to = move.to
+        const back = back_rank()
+        match move.kind
+            DoublePush
+                relocate(from, to)
+                next.en_passant = from + push_step()
+            CastleKingside, CastleQueenside
+                if chess960
+                    let i = castle_index(us, move.kind)
+                    lift(from)
+                    lift(castle_rook_from[i])
+                    put(Piece.of(us, King), castle_king_to[i])
+                    put(Piece.of(us, Rook), castle_rook_to[i])
+                elif move.kind == CastleKingside
+                    relocate(e1 + back, g1 + back)
+                    relocate(h1 + back, f1 + back)
+                else
+                    relocate(e1 + back, c1 + back)
+                    relocate(a1 + back, d1 + back)
+            EnPassant
+                relocate(from, to)
+                lift(to - push_step())
+            else
+                if move.is_capture
+                    let victim = squares[to]
+                    next.captured = victim
+                    clear_bits(victim, to)
+                lift(from)
+                put(Piece.of(us, move.promotion), to)
+
+    @noinline
+    fn unmake_special[us: Side](move: Move)
+        let from = move.from
+        let to = move.to
+        const back = back_rank()
+        match move.kind
+            DoublePush
+                relocate(to, from)
+            CastleKingside, CastleQueenside
+                if chess960
+                    let i = castle_index(us, move.kind)
+                    lift(castle_king_to[i])
+                    lift(castle_rook_to[i])
+                    put(Piece.of(us, King), from)
+                    put(Piece.of(us, Rook), castle_rook_from[i])
+                elif move.kind == CastleKingside
+                    relocate(g1 + back, e1 + back)
+                    relocate(f1 + back, h1 + back)
+                else
+                    relocate(c1 + back, e1 + back)
+                    relocate(d1 + back, a1 + back)
+            EnPassant
+                relocate(to, from)
+                put(Piece.of(us.other, Pawn), to - push_step())
+            else
+                lift(to)
+                put(Piece.of(us, Pawn), from)
+                if move.is_capture: put(history[ply].captured, to)
+
+    @inline
+    fn relocate[us: Side](from: Square, to: Square)
+        let piece = squares[from]
+        let path = from.bit | to.bit
+        bb[piece] ^= path
+        bb[us] ^= path
+        squares[to] = piece
+        squares[from] = NoPiece
+
+    @inline
+    fn put(piece: Piece, sq: Square)
+        let bit = sq.bit
+        bb[piece] |= bit
+        bb[piece & 1] |= bit
+        squares[sq] = piece
+
+    @inline
+    fn lift(sq: Square)
+        clear_bits(squares[sq], sq)
+        squares[sq] = NoPiece
+
+    @inline
+    fn clear_bits(piece: Piece, sq: Square)
+        let bit = sq.bit
+        bb[piece] ^= bit
+        bb[piece & 1] ^= bit
+
+    @nosave
+    fn key_after[us: Side](move: Move) -> u64
+        let state = &history[ply]
+        let from = move.from
+        let to = move.to
+        let mover = squares[from]
+        let rights_after = state.castling & ~(castle_clear[from] | castle_clear[to])
+        var next = key ^ key_black_to_move ^ castling_key(state.castling) ^ castling_key(rights_after)
+        if state.en_passant != Square.none: next ^= en_passant_key(state.en_passant)
+
+        match move.kind
+            Quiet, Capture: return next ^ piece_key(mover, from) ^ piece_key(mover, to) ^ piece_key(squares[to], to)
+            DoublePush: return next ^ piece_key(mover, from) ^ piece_key(mover, to) ^ en_passant_key(from + push_step())
+            EnPassant: return next ^ piece_key(mover, from) ^ piece_key(mover, to) ^ piece_key(Piece.of(us.other, Pawn), to - push_step())
+            CastleKingside, CastleQueenside: return next ^ castle_key(move)
+        return next ^ piece_key(mover, from) ^ piece_key(squares[to], to) ^ piece_key(Piece.of(us, move.promotion), to)
+
+    fn castle_key[us: Side](move: Move) -> u64
+        const king = Piece.of(us, King)
+        const rook = Piece.of(us, Rook)
+        if chess960
+            let i = castle_index(us, move.kind)
+            return piece_key(king, move.from) ^ piece_key(king, castle_king_to[i]) ^ piece_key(rook, castle_rook_from[i]) ^ piece_key(rook, castle_rook_to[i])
+        const back = back_rank()
+        if move.kind == CastleKingside: return piece_key(king, e1 + back) ^ piece_key(king, g1 + back) ^ piece_key(rook, h1 + back) ^ piece_key(rook, f1 + back)
+        return piece_key(king, e1 + back) ^ piece_key(king, c1 + back) ^ piece_key(rook, a1 + back) ^ piece_key(rook, d1 + back)
+
+    fn key_after_null() -> u64
+        let state = &history[ply]
+        let next = key ^ key_black_to_move
+        return state.en_passant != Square.none ? next ^ en_passant_key(state.en_passant) : next
+
+    fn make_null()
+        if nnue != null: nnue_on_play_null(self)
+        let next_key = key_after_null()
+        let current = &history[ply]
+        let next = &history[ply + 1]
+        next.castling = current.castling
+        next.clock = current.clock + 1
+        next.en_passant = Square.none
+        next.captured = NoPiece
+        next.key = next_key
+        side = side.other
+        ply += 1
+        key = next_key
+
+    fn unmake_null()
+        side = side.other
+        ply -= 1
+        key = history[ply].key
+
+    fn compute_key() -> u64
+        var key: u64 = side == Black ? key_black_to_move : 0
+        key ^= state_key(castling(), en_passant())
+        for sq in 0..64
+            key ^= piece_key(squares[sq], sq)
+        return key
+
+    fn reset_accumulators()
+        if nnue != null: nnue_reset(nnue)

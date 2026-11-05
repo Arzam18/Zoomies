@@ -1,0 +1,119 @@
+use attacks
+use pawns
+
+const HistoryCapacity = 4096
+const FiftyMovePlies = 100
+
+const WhiteKingside = 1
+const WhiteQueenside = 2
+const BlackKingside = 4
+const BlackQueenside = 8
+
+var chess960: bool
+
+struct PlyState
+    key: u64
+    clock: int
+    en_passant: Square
+    castling: u8
+    captured: Piece
+
+struct Board
+    bb: [PieceLimit]Bitboard
+    squares: [64]Piece
+    side: Side
+    ply: int
+    key: u64
+    nnue: *NnueState
+
+    castle_rook_from: [4]Square
+    castle_king_to: [4]Square
+    castle_rook_to: [4]Square
+    castle_empty: [4]Bitboard
+    castle_king_path: [4]Bitboard
+    castle_clear: [64]u8
+
+    history: [HistoryCapacity]PlyState
+
+    @inline
+    fn pieces(side: Side, kind: Kind) -> Bitboard
+        return bb[kind << 1 | side]
+
+    @inline
+    fn occupancy(side: Side) -> Bitboard
+        return bb[side]
+
+    @inline
+    fn occupied() -> Bitboard
+        return bb[White] | bb[Black]
+
+    @inline
+    fn bishops_queens(side: Side) -> Bitboard
+        return pieces(side, Bishop) | pieces(side, Queen)
+
+    @inline
+    fn rooks_queens(side: Side) -> Bitboard
+        return pieces(side, Rook) | pieces(side, Queen)
+
+    @inline
+    fn king_square(side: Side) -> Square
+        return pieces(side, King).first
+
+    @inline
+    fn en_passant() -> Square
+        return history[ply].en_passant
+
+    @inline
+    fn castling() -> u8
+        return history[ply].castling
+
+    @inline
+    fn clock() -> int
+        return history[ply].clock
+
+    @inline
+    fn in_check[us: Side]() -> bool
+        return is_attacked(king_square(us), occupied())
+
+    fn side_in_check(side: Side) -> bool
+        return in_check[side]()
+
+    @inline
+    fn is_attacked[us: Side](sq: Square, occupied: Bitboard) -> bool
+        const them = us.other
+        let target = sq.bit
+        let leapers = (capture_west(target) | capture_east(target)) & pieces(them, Pawn) | knight_attacks(sq) & pieces(them, Knight) | king_attacks(sq) & pieces(them, King)
+        if leapers: return true
+
+        let diagonal = bishops_queens(them)
+        if bishop_reach(sq) & diagonal and bishop_attacks(sq, occupied) & diagonal: return true
+        let straight = rooks_queens(them)
+        return rook_reach(sq) & straight and rook_attacks(sq, occupied) & straight
+
+    @inline
+    fn attackers_from(side: Side, sq: Square, occupied: Bitboard) -> Bitboard
+        return pawn_attacks(side.other, sq.bit) & pieces(side, Pawn) | knight_attacks(sq) & pieces(side, Knight) | bishop_attacks(sq, occupied) & bishops_queens(side) | rook_attacks(sq, occupied) & rooks_queens(side)
+
+    @inline
+    fn attackers_to(sq: Square, occupied: Bitboard) -> Bitboard
+        return attackers_from(White, sq, occupied) | attackers_from(Black, sq, occupied) | king_attacks(sq) & (pieces(White, King) | pieces(Black, King))
+
+    @inline
+    fn has_non_pawn_material(side: Side) -> bool
+        return pieces(side, Knight) | pieces(side, Bishop) | pieces(side, Rook) | pieces(side, Queen) != 0
+
+    fn castle_rook_origin(side: Side, kingside: bool) -> Square
+        return castle_rook_from[side << 1 | (kingside ? 0 : 1)]
+
+    fn has_repeated() -> bool
+        let clock = history[ply].clock
+        if clock < 4: return false
+        let end = max(ply - clock, 0)
+        var i = ply - 4
+        while i >= end
+            if history[i].key == key: return true
+            i -= 2
+        return false
+
+    fn is_fifty_move_rule() -> bool
+        return history[ply].clock >= FiftyMovePlies

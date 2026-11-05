@@ -1,0 +1,85 @@
+use tt
+
+const PieceToCount = 14 * 64
+const CorrectionHistorySize = 16384
+const PawnHistorySize = 512
+
+struct SearchLimits
+    max_depth: int
+    move_time_ms: i64
+    soft_time_ms: i64
+    max_nodes: i64
+    until_stopped: bool
+
+struct SearchState
+    node_count: i64
+    time_limit_ms: i64
+    soft_time_limit_ms: i64
+    has_soft_limit: bool
+    node_limit: i64
+    until_stopped: bool
+    stop_requested: bool @volatile
+    pv_move: Move
+    best_move_effort_nodes: i64
+    selective_depth: int
+    root_depth: int
+    zoomies_reduction: int
+    double_extension_path: int
+    start_ns: i64
+
+    tt: *TranspositionTable
+
+    killers: [MaximumPly * 2]Move
+    counter_moves: [PieceToCount]Move
+    quiet_history: [2 * 64 * 64]int
+    continuation_history_1: [PieceToCount * PieceToCount]i16
+    continuation_history_2: [PieceToCount * PieceToCount]i16
+    capture_history: [PieceToCount * 8]i16
+    pawn_history: [PawnHistorySize * PieceToCount]i16
+    pawn_correction: [2 * CorrectionHistorySize]i16
+    non_pawn_correction: [2 * 2 * CorrectionHistorySize]i16
+    played_piece_to: [MaximumPly]int
+    static_evals: [MaximumPly]int
+
+    fn elapsed_ms() -> i64
+        return (now_ns() - start_ns) / 1000000
+
+    fn reset(limits: SearchLimits, bump_generation: bool)
+        if bump_generation: tt.new_search()
+        node_count = 0
+        root_depth = 0
+        zoomies_reduction = 0
+        double_extension_path = 0
+
+        until_stopped = limits.until_stopped
+        start_ns = now_ns()
+        time_limit_ms = limits.move_time_ms > 0 ? limits.move_time_ms : i64.max
+        soft_time_limit_ms = limits.soft_time_ms > 0 ? limits.soft_time_ms : time_limit_ms
+        has_soft_limit = limits.soft_time_ms > 0
+        node_limit = limits.max_nodes
+        pv_move = NoMove
+        best_move_effort_nodes = 0
+        selective_depth = 0
+        zero(&killers)
+        for i in 0..MaximumPly
+            played_piece_to[i] = -1
+
+    fn clear_history()
+        zero(&quiet_history)
+        zero(&counter_moves)
+        zero(&continuation_history_1)
+        zero(&continuation_history_2)
+        zero(&capture_history)
+        zero(&pawn_history)
+        zero(&pawn_correction)
+        zero(&non_pawn_correction)
+
+    fn reached_limit() -> bool
+        if node_limit > 0 and node_count >= node_limit: return true
+        if until_stopped: return false
+        return elapsed_ms() >= time_limit_ms
+
+fn new_search_state(tt: *TranspositionTable) -> *SearchState
+    let state = new SearchState
+    state.tt = tt
+    return state

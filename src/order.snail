@@ -1,0 +1,92 @@
+use see
+use tune
+
+@inline
+fn kind_value_or_pawn(piece: Piece) -> int
+    return piece == NoPiece ? PawnValue : KindValue[piece.kind]
+
+@inline
+fn capture_history_index(board: *Board, move: Move) -> int
+    let bucket = move.kind == EnPassant ? 0 : move.is_capture ? board.squares[move.to].kind - 1 : 6
+    return (board.squares[move.from] << 6 | move.to) * 8 + bucket
+
+@inline
+fn tactical_score(board: *Board, move: Move, capture_history: *i16) -> int
+    let victim = move.is_capture ? kind_value_or_pawn(board.squares[move.to]) : 0
+    let promotion = move.is_promotion ? KindValue[move.promotion] : 0
+    return victim * 16 - kind_value_or_pawn(board.squares[move.from]) + promotion + capture_history[capture_history_index(board, move)]
+
+@inline
+fn swap_moves(moves: *Move, a: int, b: int)
+    let held = moves[a]
+    moves[a] = moves[b]
+    moves[b] = held
+
+@nosave
+fn order_tactical_moves(board: *Board, moves: *Move, length: int, capture_history: *i16, demote_losing: bool) -> (int, int)
+    var scores: [MaxMoves]int = undefined
+    var count = 0
+    let codes = moves as *u16
+    var i = 0
+    if length >= 16
+        let threshold = u16x16.splat(FirstTactical)
+        while i + 16 <= length
+            var mask = (u16x16.load(codes + i) >= threshold).bits
+            while mask
+                let index = i + mask.first
+                mask &= mask - 1
+                let move = moves[index]
+                moves[index] = moves[count]
+                moves[count] = move
+                scores[count] = tactical_score(board, move, capture_history)
+                count += 1
+            i += 16
+    while i < length
+        let move = moves[i]
+        if not move.is_quiet
+            moves[i] = moves[count]
+            moves[count] = move
+            scores[count] = tactical_score(board, move, capture_history)
+            count += 1
+        i += 1
+
+    for k in 1..count
+        let move = moves[k]
+        let score = scores[k]
+        var j = k - 1
+        while j >= 0 and scores[j] < score
+            moves[j + 1] = moves[j]
+            scores[j + 1] = scores[j]
+            j -= 1
+        moves[j + 1] = move
+        scores[j + 1] = score
+
+    if not demote_losing or count == 0: return count, 0
+
+    var losing: [MaxMoves]Move = undefined
+    var losing_count = 0
+    var good = 0
+    for k in 0..count
+        let move = moves[k]
+        if is_losing_capture(board, move) or is_queen_trade(board, move)
+            losing[losing_count] = move
+            losing_count += 1
+        else
+            moves[good] = move
+            good += 1
+
+    if losing_count > 0
+        let quiets = length - count
+        copy(moves + good, moves + count, quiets)
+        copy(moves + good + quiets, &losing[0], losing_count)
+    return good, losing_count
+
+fn is_losing_capture(board: *Board, move: Move) -> bool
+    if not move.is_capture or move.is_promotion or move.kind == EnPassant: return false
+    if KindValue[board.squares[move.from].kind] <= KindValue[board.squares[move.to].kind]: return false
+    return not see_ge(board, move)
+
+fn is_queen_trade(board: *Board, move: Move) -> bool
+    if not move.is_capture or move.is_promotion or move.kind == EnPassant: return false
+    if board.squares[move.from].kind != Queen or board.squares[move.to].kind != Queen: return false
+    return not see_ge(board, move, QkeepMargin)

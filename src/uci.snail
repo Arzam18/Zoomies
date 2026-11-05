@@ -1,0 +1,217 @@
+use bench
+use perft
+use time
+
+const EngineName = "Zoomies v6.0"
+const EngineAuthor = "Angelo Wolff"
+const MaxHashMb = 16384
+const DefaultBenchDepth = 9
+const MaxWords = 1024
+
+struct Uci
+    board: *Board
+    search: *Search
+    limits: SearchLimits
+    search_thread: u64
+    searching: bool
+    first_search_of_game: bool
+    unusual_position: bool
+
+    fn stop_search()
+        if not searching: return
+        search.stop()
+        join(search_thread)
+        searching = false
+
+fn run_uci_search(uci: *Uci)
+    let best = uci.search.find_best_move(uci.board, uci.limits)
+    var text: [16]u8 = undefined
+    print("bestmove {best == NoMove ? "0000" : uci.board.move_text(best, text[0..16])}")
+
+fn uci_loop()
+    let uci = new Uci
+    uci.board = new Board
+    uci.board.load_fen(StartFen)
+    uci.search = new_search()
+    uci.first_search_of_game = true
+    var words: [MaxWords]str = undefined
+
+    loop
+        let (line, ok) = read_line()
+        if not ok: break
+        let count = split_words(line, &words[0], MaxWords)
+        if count == 0: continue
+        let command = words[0]
+
+        if command == "uci"
+            print_identity()
+        elif command == "isready"
+            print("readyok")
+        elif command == "setoption"
+            uci.stop_search()
+            set_option(uci.search, &words[0], count)
+        elif command == "ucinewgame"
+            uci.stop_search()
+            uci.search.new_game()
+            uci.board.load_fen(StartFen)
+            uci.first_search_of_game = true
+            uci.unusual_position = false
+        elif command == "position"
+            uci.stop_search()
+            uci.unusual_position = set_position(uci.board, &words[0], count)
+        elif command == "go"
+            uci.stop_search()
+            let (limits, search) = parse_go(uci.board, &words[0], count, uci.first_search_of_game and uci.unusual_position)
+            if search
+                uci.first_search_of_game = false
+                uci.search.reset_stop_request()
+                uci.limits = limits
+                uci.searching = true
+                uci.search_thread = spawn(run_uci_search, uci)
+        elif command == "stop"
+            uci.search.stop()
+        elif command == "bench"
+            uci.stop_search()
+            var depth = DefaultBenchDepth
+            if count > 1
+                let (parsed, ok) = try_parse_int(words[1])
+                if ok: depth = parsed
+            run_bench(depth)
+        elif command == "quit"
+            break
+    uci.stop_search()
+
+fn print_identity()
+    print("id name {EngineName}")
+    print("id author {EngineAuthor}")
+    print("option name Hash type spin default 16 min 1 max {MaxHashMb}")
+    print("option name Threads type spin default 1 min 1 max {MaxThreads}")
+    print("option name Move Overhead type spin default {move_overhead_ms} min 0 max 5000")
+    print("option name Clear Hash type button")
+    print("option name UCI_Chess960 type check default {chess960 ? "true" : "false"}")
+    for i in 0..tune_count
+        let e = &tune_entries[i]
+        print("option name {e.name} type spin default {e.default} min {e.min} max {e.max}")
+    print("uciok")
+
+fn set_option(search: *Search, words: *str, count: int)
+    let name_index = index_of(words, count, "name")
+    if name_index < 0 or name_index + 1 >= count: return
+    let value_index = index_of(words, count, "value", name_index + 1)
+    var name: Line
+    let name_end = value_index < 0 ? count : value_index
+    for i in name_index + 1..name_end
+        if i > name_index + 1: name.add(" ")
+        name.add(words[i])
+    let has_value = value_index >= 0 and value_index + 1 < count
+    let value = has_value ? words[value_index + 1] : ""
+    let option = name.text()
+
+    if equals_ignoring_case(option, "hash")
+        let (size, ok) = try_parse_int(value)
+        if ok: search.resize_hash(clamp(size, 1, MaxHashMb))
+    elif equals_ignoring_case(option, "threads")
+        let (threads, ok) = try_parse_int(value)
+        if ok: search.set_threads(clamp(threads, 1, MaxThreads))
+    elif equals_ignoring_case(option, "move overhead")
+        let (overhead, ok) = try_parse_int(value)
+        if ok: move_overhead_ms = clamp(overhead, 0, 5000)
+    elif equals_ignoring_case(option, "clear hash")
+        search.clear_hash()
+    elif equals_ignoring_case(option, "uci_chess960")
+        chess960 = has_value and equals_ignoring_case(value, "true")
+    else
+        tune_set(option, value)
+
+fn set_position(board: *Board, words: *str, count: int) -> bool
+    var next = 2
+    var unusual = false
+    if count > 1 and words[1] == "startpos"
+        board.load_fen(StartFen)
+    elif count > 1 and words[1] == "fen"
+        var fen: Line
+        while next < count and words[next] != "moves"
+            if fen.length > 0: fen.add(" ")
+            fen.add(words[next])
+            next += 1
+        unusual = true
+        if not board.load_fen(fen.text()): return unusual
+    else
+        return false
+
+    if next >= count or words[next] != "moves": return unusual
+    for i in next + 1..count
+        let move = parse_move(board, words[i])
+        if move == NoMove: break
+        board.play(move)
+        unusual = true
+    return unusual
+
+fn parse_move(board: *Board, text: str) -> Move
+    var moves: [MaxMoves]Move = undefined
+    var a: [16]u8 = undefined
+    var b: [16]u8 = undefined
+    let n = legal_moves(board, &moves[0])
+    for i in 0..n
+        if board.move_text(moves[i], a[0..16]) == text or plain_move_text(moves[i], b[0..16]) == text: return moves[i]
+    return NoMove
+
+@inline
+fn int_after(words: *str, i: int) -> int
+    let (value, ok) = try_parse_int(words[i + 1])
+    return ok ? value : 0
+
+@inline
+fn long_after(words: *str, i: int) -> i64
+    let (value, ok) = try_parse_long(words[i + 1])
+    return ok ? value : 0
+
+fn parse_go(board: *Board, words: *str, count: int, first_move_bonus: bool) -> (SearchLimits, bool)
+    var limits: SearchLimits
+    let perft_index = index_of(words, count, "perft")
+    if perft_index >= 0
+        run_uci_perft(board, words, count, perft_index)
+        return limits, false
+
+    var white_time: i64 = 0
+    var black_time: i64 = 0
+    var white_increment: i64 = 0
+    var black_increment: i64 = 0
+    var move_time: i64 = 0
+    var node_limit: i64 = 0
+    var depth = 0
+    var moves_to_go = 0
+    for i in 1..count - 1
+        let word = words[i]
+        if word == "depth": depth = int_after(words, i)
+        elif word == "movetime": move_time = long_after(words, i)
+        elif word == "nodes": node_limit = long_after(words, i)
+        elif word == "wtime": white_time = long_after(words, i)
+        elif word == "btime": black_time = long_after(words, i)
+        elif word == "winc": white_increment = long_after(words, i)
+        elif word == "binc": black_increment = long_after(words, i)
+        elif word == "movestogo": moves_to_go = int_after(words, i)
+
+    if index_of(words, count, "infinite") >= 0
+        limits.until_stopped = true
+    elif move_time > 0
+        limits.move_time_ms = move_time
+    elif node_limit > 0
+        limits.max_nodes = node_limit
+    elif depth > 0
+        limits.max_depth = depth
+    elif white_time > 0 or black_time > 0
+        let white = board.side == White
+        limits = allocate_time(white ? white_time : black_time, white ? white_increment : black_increment, moves_to_go)
+        if first_move_bonus and TmFirstBonus > 0
+            limits.soft_time_ms = min(limits.soft_time_ms * (100 + TmFirstBonus) / 100, limits.move_time_ms)
+    else
+        limits.until_stopped = true
+    return limits, true
+
+fn run_uci_perft(board: *Board, words: *str, count: int, perft_index: int)
+    var depth = 1
+    if perft_index + 1 < count
+        let (parsed, ok) = try_parse_int(words[perft_index + 1])
+        if ok: depth = parsed
+    print("Nodes searched: {perft[board.side](board, depth)}")

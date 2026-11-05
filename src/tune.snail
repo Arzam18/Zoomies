@@ -1,0 +1,210 @@
+use text
+
+var ZoomiesStart = 12
+var ZoomiesFull = 30
+var ZoomiesEnd = 44
+var ZoomiesMax = 3
+var ZoomiesFloor = 2
+var ZoomiesDecisive = 297
+var ZoomiesMoves = 2
+var ZoomiesHist = 12016
+var ZoomiesNmp = 2
+
+var RfpMaxDepth = 7
+var RfpBase = 49
+var RfpImp = -5
+var RfpNonImp = 7
+
+var NmpMinDepth = 2
+var NmpBase = 4
+var NmpDiv = 9
+
+var FutMaxDepth = 3
+var FutBase = 130
+var FutSlope = 195
+var FutImp = 93
+var FutNonImp = 49
+
+var HistPruneMaxDepth = 5
+var HistPruneMult = 6962
+
+var SeePruneMaxDepth = 8
+var SeePruneMult = 99
+
+var QuietSeeMaxDepth = 6
+var QuietSeeMargin = 66
+
+var LmpMaxDepth = 4
+var LmpImp = 4
+var LmpNonImp = 1
+
+var LmrBase = 56
+var LmrDiv = 258
+var LmrHistDiv = 15796
+var DoDeeperMargin = 47
+
+var LmrGradGood = 75
+var LmrGradBad = 115
+var LmrGradMinDepth = 7
+var LmrGradHistMax = 7918
+
+var LmrTtPv = 1
+var LmrCutNode = 1
+var LmrTtCapture = 1
+var LmrPawn = -1
+
+var Zoom = 1
+var ZoomMinDepth = 10
+
+var MaoFlat = 107
+var MaoWeight = 154
+
+var QkeepLmr = 1
+var QkeepMargin = 142
+
+var IirMinDepth = 3
+
+var CheckExtMaxEvasions = 8
+
+var SingularMinDepth = 4
+var SingularMargin = 2
+var SingularTtSlack = 4
+var DoubleExtensionMargin = 54
+var DoubleExtensionLimit = 10
+
+var HistBonusCap = 853
+var HistBonusQuad = 12
+var HistBonusLin = 63
+
+var CorrWeightCap = 20
+var CorrNonPawn = 264
+
+var AspMinDepth = 3
+var AspDelta = 14
+var AspWiden = 52
+
+var DeltaMargin = 301
+
+var TmScoreDropMargin = 7
+var TmScoreDropSlope = 3
+var TmScoreDropMax = 187
+var TmFirstBonus = 52
+var TmShiftCp = 51
+var TmShiftScale = 143
+
+var Outpost = 2
+
+var NnueScale = 603
+
+var RazorBase = 241
+
+var R50Damp = 256
+var AspFailHighReduce = 2
+
+const MaxTuneEntries = 128
+
+struct TuneEntry
+    name: str
+    value: *int
+    default: int
+    min: int
+    max: int
+
+var tune_entries: [MaxTuneEntries]TuneEntry
+var tune_count: int
+
+fn tunable(name: str, value: *int, min: int, max: int)
+    tune_entries[tune_count] = TuneEntry(name, value, *value, min, max)
+    tune_count += 1
+
+fn tune_refresh()
+    refresh_search_tables()
+    nnue_refresh_tune()
+
+fn tune_set(name: str, value: str) -> bool
+    for i in 0..tune_count
+        let e = &tune_entries[i]
+        if not equals_ignoring_case(e.name, name): continue
+        let (parsed, ok) = try_parse_int(value)
+        if not ok: return false
+        *e.value = clamp(parsed, e.min, e.max)
+        tune_refresh()
+        return true
+    return false
+
+init
+    tunable("ZT_ZOOMIES_START", &ZoomiesStart, 6, 24)
+    tunable("ZT_ZOOMIES_FULL", &ZoomiesFull, 20, 40)
+    tunable("ZT_ZOOMIES_END", &ZoomiesEnd, 32, 64)
+    tunable("ZT_ZOOMIES_MAX", &ZoomiesMax, 1, 6)
+    tunable("ZT_ZOOMIES_FLOOR", &ZoomiesFloor, 0, 3)
+    tunable("ZT_ZOOMIES_DECISIVE", &ZoomiesDecisive, 0, 800)
+    tunable("ZT_ZOOMIES_MOVES", &ZoomiesMoves, 0, 16)
+    tunable("ZT_ZOOMIES_HIST", &ZoomiesHist, 0, 16000)
+    tunable("ZT_ZOOMIES_NMP", &ZoomiesNmp, 0, 2)
+    tunable("ZT_RFP_DEPTH", &RfpMaxDepth, 4, 12)
+    tunable("ZT_RFP_BASE", &RfpBase, 25, 100)
+    tunable("ZT_RFP_IMP", &RfpImp, -20, 60)
+    tunable("ZT_RFP_NONIMP", &RfpNonImp, -20, 60)
+    tunable("ZT_NMP_MINDEPTH", &NmpMinDepth, 1, 5)
+    tunable("ZT_NMP_BASE", &NmpBase, 2, 6)
+    tunable("ZT_NMP_DIV", &NmpDiv, 4, 16)
+    tunable("ZT_FUT_DEPTH", &FutMaxDepth, 2, 8)
+    tunable("ZT_FUT_BASE", &FutBase, 60, 280)
+    tunable("ZT_FUT_SLOPE", &FutSlope, 80, 320)
+    tunable("ZT_FUT_IMP", &FutImp, 0, 200)
+    tunable("ZT_FUT_NONIMP", &FutNonImp, 0, 160)
+    tunable("ZT_HISTP_DEPTH", &HistPruneMaxDepth, 2, 8)
+    tunable("ZT_HISTP_MULT", &HistPruneMult, 1500, 16000)
+    tunable("ZT_SEEP_DEPTH", &SeePruneMaxDepth, 4, 12)
+    tunable("ZT_SEEP_MULT", &SeePruneMult, 40, 180)
+    tunable("ZT_QSEE_DEPTH", &QuietSeeMaxDepth, 3, 10)
+    tunable("ZT_QSEE_MARGIN", &QuietSeeMargin, 20, 140)
+    tunable("ZT_LMP_DEPTH", &LmpMaxDepth, 2, 6)
+    tunable("ZT_LMP_IMP", &LmpImp, 0, 10)
+    tunable("ZT_LMP_NONIMP", &LmpNonImp, 0, 6)
+    tunable("ZT_LMR_BASE", &LmrBase, 20, 120)
+    tunable("ZT_LMR_DIV", &LmrDiv, 150, 400)
+    tunable("ZT_LMR_HISTDIV", &LmrHistDiv, 4000, 24000)
+    tunable("ZT_DODEEPER", &DoDeeperMargin, 20, 120)
+    tunable("ZT_LMR_GRAD_GOOD", &LmrGradGood, 0, 400)
+    tunable("ZT_LMR_GRAD_BAD", &LmrGradBad, 0, 600)
+    tunable("ZT_LMR_GRAD_MINDEPTH", &LmrGradMinDepth, 3, 12)
+    tunable("ZT_LMR_GRAD_HISTMAX", &LmrGradHistMax, 0, 24000)
+    tunable("ZT_LMR_TTPV", &LmrTtPv, 0, 2)
+    tunable("ZT_LMR_CUTNODE", &LmrCutNode, 0, 2)
+    tunable("ZT_LMR_TTCAP", &LmrTtCapture, 0, 2)
+    tunable("ZT_LMR_PAWN", &LmrPawn, -3, 3)
+    tunable("ZT_ZOOM", &Zoom, 0, 3)
+    tunable("ZT_ZOOM_MINDEPTH", &ZoomMinDepth, 4, 14)
+    tunable("ZT_MAO_FLAT", &MaoFlat, 0, 300)
+    tunable("ZT_MAO_WEIGHT", &MaoWeight, 0, 400)
+    tunable("ZT_QKEEP_LMR", &QkeepLmr, 0, 3)
+    tunable("ZT_QKEEP_MARGIN", &QkeepMargin, 0, 400)
+    tunable("ZT_IIR_MINDEPTH", &IirMinDepth, 2, 8)
+    tunable("ZT_CHECKEXT_MAXEV", &CheckExtMaxEvasions, 2, 20)
+    tunable("ZT_SING_MINDEPTH", &SingularMinDepth, 4, 10)
+    tunable("ZT_SING_MARGIN", &SingularMargin, 1, 12)
+    tunable("ZT_SING_TTSLACK", &SingularTtSlack, 0, 8)
+    tunable("ZT_DEXT_MARGIN", &DoubleExtensionMargin, 10, 120)
+    tunable("ZT_DEXT_LIMIT", &DoubleExtensionLimit, 2, 20)
+    tunable("ZT_HIST_CAP", &HistBonusCap, 400, 2400)
+    tunable("ZT_HIST_QUAD", &HistBonusQuad, 2, 32)
+    tunable("ZT_HIST_LIN", &HistBonusLin, 10, 160)
+    tunable("ZT_CORR_WCAP", &CorrWeightCap, 8, 40)
+    tunable("ZT_CORR_NONPAWN", &CorrNonPawn, 0, 512)
+    tunable("ZT_ASP_MINDEPTH", &AspMinDepth, 2, 8)
+    tunable("ZT_ASP_DELTA", &AspDelta, 6, 40)
+    tunable("ZT_ASP_WIDEN", &AspWiden, 20, 96)
+    tunable("ZT_DELTA_MARGIN", &DeltaMargin, 120, 600)
+    tunable("ZT_TM_SDROP_MARGIN", &TmScoreDropMargin, 0, 30)
+    tunable("ZT_TM_SDROP_SLOPE", &TmScoreDropSlope, 1, 8)
+    tunable("ZT_TM_SDROP_MAX", &TmScoreDropMax, 110, 300)
+    tunable("ZT_TM_FIRST_BONUS", &TmFirstBonus, 0, 200)
+    tunable("ZT_TM_SHIFT_CP", &TmShiftCp, 10, 150)
+    tunable("ZT_TM_SHIFT_SCALE", &TmShiftScale, 100, 250)
+    tunable("ZT_OUTPOST", &Outpost, 0, 4)
+    tunable("ZT_SCALE", &NnueScale, 450, 650)
+    tunable("ZT_RAZOR_BASE", &RazorBase, -200, 400)
+    tunable("ZT_R50_DAMP", &R50Damp, 64, 512)
+    tunable("ZT_ASP_FH_REDUCE", &AspFailHighReduce, 0, 4)

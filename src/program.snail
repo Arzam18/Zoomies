@@ -1,0 +1,15 @@
+use uci
+
+fn run(unused: *int)
+    nnue_load()
+    let command = arg(1)
+    if command == "bench"
+        let (depth, ok) = try_parse_int(arg(2))
+        run_bench(arg_count() > 2 and ok ? depth : 9)
+    elif command == "perft"
+        perft_suite()
+    else
+        uci_loop()
+
+fn start_program()
+    join(spawn(run, null))

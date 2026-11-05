@@ -1,0 +1,358 @@
+use quiescence
+
+const LmpThreshold = [0, 5, 8, 12, 18, 26, 36]
+
+var lmr_table: [64 * 64]int
+var outpost_front_span: [2 * 64]Bitboard
+
+@inline
+fn lmp_budget(depth: int, improving: bool) -> int
+    return max(LmpThreshold[depth] + (improving ? LmpImp : -LmpNonImp) - depth, 0)
+
+fn refresh_search_tables()
+    for d in 1..64
+        for m in 1..64
+            lmr_table[d << 6 | m] = (LmrBase / 100.0 + log(d as f64) * log(m as f64) / (LmrDiv / 100.0)) as int
+
+fn attack_span(board: *Board, side: Side, occupied: Bitboard) -> Bitboard
+    var attacked = pawn_attacks(side, board.pieces(side, Pawn)) | king_attacks(board.king_square(side))
+    for sq in board.pieces(side, Knight)
+        attacked |= knight_attacks(sq)
+    for sq in board.bishops_queens(side)
+        attacked |= bishop_attacks(sq, occupied)
+    for sq in board.rooks_queens(side)
+        attacked |= rook_attacks(sq, occupied)
+    return attacked
+
+fn zoom_mask(board: *Board) -> Bitboard
+    let occupied = board.occupied()
+    return attack_span(board, White, occupied) & attack_span(board, Black, occupied)
+
+@inline
+fn in_zone(mask: Bitboard, move: Move) -> bool
+    return move.to in mask or move.from in mask
+
+fn is_outpost(board: *Board, mover: Side, to: Square) -> bool
+    let kind = board.squares[to].kind
+    if kind != Knight and kind != Bishop: return false
+    let rank = mover == White ? to.rank : 7 - to.rank
+    if rank < 3 or rank > 5: return false
+    let them = mover.other
+    if not pawn_attacks(them, to.bit) & board.pieces(mover, Pawn): return false
+    return not outpost_front_span[mover * 64 + to] & board.pieces(them, Pawn)
+
+fn mao_piece_weight(board: *Board, move: Move) -> int
+    let kind = board.squares[move.from].kind
+    let moving = kind == King ? QueenValue : KindValue[kind]
+    return max(256 * (QueenValue - moving) / (QueenValue - PawnValue), 0)
+
+@noinline
+fn is_checkmated(board: *Board, known_in_check: int) -> bool
+    let in_check = known_in_check >= 0 ? known_in_check != 0 : board.side_in_check(board.side)
+    if not in_check: return false
+    var moves: [MaxMoves]Move = undefined
+    return legal_moves(board, &moves[0]) == 0
+
+extend SearchState
+    fn score_quiets(board: *Board, side: Side, moves: *Move, scores: *int, start: int, end: int, previous1: int, previous2: int, pawn_base: int, zoom: Bitboard)
+        for i in start..end
+            scores[i] = quiet_history_score(board, side, moves[i], previous1, previous2, pawn_base)
+            if zoom != 0 and in_zone(zoom, moves[i]): scores[i] += MaoFlat + (MaoWeight != 0 ? MaoWeight * mao_piece_weight(board, moves[i]) / 256 : 0)
+
+@nosave
+fn alpha_beta[us: Side](st: *SearchState, board: *Board, depth_in: int, alpha_in: int, beta_in: int, ply: int, allow_null: bool = true, cut_node: bool = false, excluded: Move = NoMove, known_in_check: int = -1, known_static_eval: int = int.min) -> int
+    const them = us.other
+    var depth = depth_in
+    var alpha = alpha_in
+    var beta = beta_in
+    if st.stop_requested: return 0
+    if st.node_count & 8191 == 0 and st.reached_limit()
+        st.stop_requested = true
+        return 0
+
+    if ply > 0 and (board.has_repeated() or board.is_fifty_move_rule() and not is_checkmated(board, known_in_check)): return 0
+
+    if ply > 0
+        alpha = max(alpha, -MateValue + ply)
+        beta = min(beta, MateValue - ply - 1)
+        if alpha >= beta: return alpha
+
+    if ply >= MaximumPly - 1: return evaluate_corrected(st, board)
+
+    let excluded_search = excluded != NoMove
+    let key = board.key
+    let tt = st.tt.probe(key)
+    let tt_hit = tt.flag != NoFlag
+    let tt_score = tt_hit ? score_from_tt(tt.score, ply) : 0
+    if tt_hit and ply > 0 and beta - alpha == 1 and not excluded_search and tt.depth >= depth
+        if tt.flag == Exact or tt.flag == Lower and tt_score >= beta or tt.flag == Upper and tt_score <= alpha
+            return tt_score
+
+    let in_check = known_in_check >= 0 ? known_in_check != 0 : board.in_check()
+    let tt_pv = beta - alpha > 1 or tt_hit and tt.was_pv
+
+    if in_check: depth += 1
+
+    if ply > 0 and depth >= IirMinDepth and not in_check and (not tt_hit or tt.move == NoMove)
+        depth -= 1
+        if cut_node: depth -= 1
+
+    if depth <= 0: return quiescence(st, board, alpha, beta, ply, in_check)
+
+    st.node_count += 1
+    if ply > st.selective_depth: st.selective_depth = ply
+
+    let static_eval = in_check ? 0 : known_static_eval != int.min ? known_static_eval : evaluate_corrected(st, board)
+    st.static_evals[ply] = in_check ? NoStaticEval : static_eval
+    let improving = not in_check and ply >= 2 and st.static_evals[ply - 2] != NoStaticEval and static_eval > st.static_evals[ply - 2]
+
+    var prune_eval = static_eval
+    if tt_hit and not excluded_search and not in_check and abs(tt_score) < MateBound and (tt.flag == Exact or tt.flag == Lower and tt_score > static_eval or tt.flag == Upper and tt_score < static_eval)
+        prune_eval = tt_score
+
+    if ply > 0 and not in_check and depth <= RfpMaxDepth and beta < MateBound and prune_eval - (RfpBase + (improving ? RfpImp : -RfpNonImp)) * depth >= beta
+        return prune_eval
+
+    if ply > 0 and not in_check and depth <= 4 and beta - alpha == 1 and alpha > -MateBound and prune_eval + RazorBase + 200 * depth <= alpha
+        let razor_score = quiescence(st, board, alpha, beta, ply, in_check)
+        if razor_score <= alpha: return razor_score
+
+    if allow_null and not excluded_search and ply > 0 and depth >= NmpMinDepth and beta < MateBound and not in_check and board.has_non_pawn_material(us) and prune_eval >= beta
+        var reduction = NmpBase + depth / NmpDiv
+        if st.zoomies_reduction != 0 and ZoomiesNmp != 0: reduction += st.zoomies_reduction * ZoomiesNmp / 2
+        st.played_piece_to[ply] = -1
+        st.tt.preload(board.key_after_null())
+        board.make_null()
+        let null_score = -alpha_beta[them](st, board, depth - 1 - reduction, -beta, -beta + 1, ply + 1, false, not cut_node)
+        board.unmake_null()
+        if st.stop_requested: return 0
+        if null_score >= beta: return null_score >= MateBound ? beta : null_score
+
+    var moves: [MaxMoves]Move = undefined
+    let move_count = legal(board, &moves[0])
+    if move_count == 0: return in_check ? -MateValue + ply : 0
+
+    if in_check and depth > 1 and move_count >= CheckExtMaxEvasions: depth -= 1
+
+    var hash_move = tt_hit ? tt.move : NoMove
+    if hash_move == NoMove and ply == 0: hash_move = st.pv_move
+    let tt_capture = hash_move != NoMove and hash_move.is_capture
+
+    var fixed = 0
+    if hash_move != NoMove
+        for i in 0..move_count
+            if moves[i] != hash_move: continue
+            swap_moves(&moves[0], 0, i)
+            fixed = 1
+            break
+
+    let (tactical_count, bad_count) = order_tactical_moves(board, &moves[fixed], move_count - fixed, &st.capture_history[0], true)
+    let tactical_end = fixed + tactical_count
+
+    let quiet_end = move_count - bad_count
+    var quiet_start = tactical_end
+    for k in 0..2
+        if quiet_start >= move_count: break
+        let killer = st.killers[ply * 2 + k]
+        if killer == NoMove: continue
+        for i in quiet_start..quiet_end
+            if moves[i] != killer: continue
+            swap_moves(&moves[0], quiet_start, i)
+            quiet_start += 1
+            break
+
+    let previous1 = ply >= 1 ? st.played_piece_to[ply - 1] : -1
+    let previous2 = ply >= 2 ? st.played_piece_to[ply - 2] : -1
+
+    var counter_move = NoMove
+    if previous1 >= 0
+        let counter = st.counter_moves[previous1]
+        if counter != NoMove
+            for i in quiet_start..quiet_end
+                if moves[i] != counter: continue
+                swap_moves(&moves[0], quiet_start, i)
+                counter_move = counter
+                quiet_start += 1
+                break
+    let pawn_base = pawn_history_base(board)
+
+    let zoom = depth >= ZoomMinDepth ? zoom_mask(board) : 0
+
+    var quiet_scores: [MaxMoves]int = undefined
+    var quiets_scored = false
+    let alpha_original = alpha
+    var best_score = -Infinity
+    var best_move = NoMove
+    let is_pv = beta - alpha > 1
+
+    var tried_quiets: [64]Move = undefined
+    var tried_quiet_count = 0
+    var tried_noisy: [64]Move = undefined
+    var tried_noisy_count = 0
+    let lmp_max_depth = min(LmpMaxDepth, 6)
+
+    var i = -1
+    loop
+        i += 1
+        if i >= move_count: break
+        if i >= quiet_start and i < quiet_end
+            if not quiets_scored
+                quiets_scored = true
+                st.score_quiets(board, us, &moves[0], &quiet_scores[0], quiet_start, quiet_end, previous1, previous2, pawn_base, zoom)
+
+            var best = i
+            for j in i + 1..quiet_end
+                if quiet_scores[j] > quiet_scores[best]: best = j
+            if best != i
+                let best_found = moves[best]
+                let best_found_score = quiet_scores[best]
+                var k = best
+                while k > i
+                    moves[k] = moves[k - 1]
+                    quiet_scores[k] = quiet_scores[k - 1]
+                    k -= 1
+                moves[i] = best_found
+                quiet_scores[i] = best_found_score
+
+        let move = moves[i]
+        if excluded_search and move == excluded: continue
+        let is_quiet = move.is_quiet
+
+        if not is_pv and not in_check and best_score > -MateBound and depth <= lmp_max_depth and i < quiet_end and i >= quiet_start + lmp_budget(depth, improving)
+            if quiet_end == move_count: break
+            i = quiet_end - 1
+            continue
+
+        if best_score > -Infinity and not in_check and depth <= FutMaxDepth and is_quiet and alpha > -MateBound and prune_eval + FutBase + FutSlope * depth + (improving ? FutImp : -FutNonImp) <= alpha
+            continue
+
+        if best_score > -Infinity and not in_check and depth <= HistPruneMaxDepth and is_quiet and i >= quiet_start and alpha > -MateBound and quiet_scores[i] < -HistPruneMult * depth
+            continue
+
+        if best_score > -Infinity and depth <= SeePruneMaxDepth and move.is_capture and not see_ge(board, move, -SeePruneMult * depth)
+            continue
+
+        if best_score > -MateBound and ply > 0 and not in_check and depth <= QuietSeeMaxDepth and is_quiet and not see_ge(board, move, -QuietSeeMargin * depth)
+            continue
+
+        var extension = 0
+        if i == 0 and not excluded_search and tt_hit and ply > 0 and move == tt.move and depth >= SingularMinDepth and ply < st.root_depth * 2 and tt.depth >= depth - SingularTtSlack and tt.flag != Upper and abs(tt_score) < MateBound
+            let singular_beta = tt_score - SingularMargin * depth
+
+            let singular_score = alpha_beta[us](st, board, (depth - 1) / 2, singular_beta - 1, singular_beta, ply, false, cut_node, move, in_check ? 1 : 0, static_eval)
+            if st.stop_requested: return 0
+
+            if singular_score < singular_beta
+                extension = 1
+                if not is_pv and singular_score < singular_beta - DoubleExtensionMargin and st.double_extension_path < DoubleExtensionLimit
+                    extension = 2
+            elif singular_beta >= beta
+                return singular_beta
+            elif tt_score >= beta
+                extension = -1
+
+        if is_quiet and tried_quiet_count < 64
+            tried_quiets[tried_quiet_count] = move
+            tried_quiet_count += 1
+        elif not is_quiet and tried_noisy_count < 64
+            tried_noisy[tried_noisy_count] = move
+            tried_noisy_count += 1
+
+        let queen_trade = QkeepLmr > 0 and not is_quiet and is_queen_trade(board, move)
+
+        let root_nodes_before = ply == 0 ? st.node_count : 0
+        st.played_piece_to[ply] = board.squares[move.from] << 6 | move.to
+        let next_key = board.key_after(move)
+        st.tt.preload(next_key)
+        board.make_keyed(move, next_key)
+
+        var score = 0
+        if i == 0
+            if extension == 2: st.double_extension_path += 1
+            score = -alpha_beta[them](st, board, depth - 1 + extension, -beta, -alpha, ply + 1, true, is_pv ? false : not cut_node)
+            if extension == 2: st.double_extension_path -= 1
+        else
+            var reduction = 0
+            var child_in_check = -1
+            var child_static_eval = int.min
+            if depth >= 3 and i >= (is_pv ? 2 : 1) and not in_check and (is_quiet or queen_trade) and move != st.killers[ply * 2] and move != st.killers[ply * 2 + 1] and move != counter_move
+                let gives_check = board.in_check[them]()
+                child_in_check = gives_check ? 1 : 0
+
+                var r = 0
+                if is_quiet
+                    r = lmr_table[min(depth, 63) << 6 | min(i, 63)]
+                    if tt_pv: r -= LmrTtPv
+                    if cut_node: r += LmrCutNode
+                    if tt_capture: r += LmrTtCapture
+                    r -= quiet_scores[i] / LmrHistDiv
+                    if zoom != 0: r += in_zone(zoom, move) ? -Zoom : 1
+                    if Outpost != 0 and is_outpost(board, us, move.to): r -= Outpost
+                    if LmrPawn != 0 and board.squares[move.to].kind == Pawn: r -= LmrPawn
+                    if st.zoomies_reduction != 0 and not tt_pv and i >= ZoomiesMoves and quiet_scores[i] < ZoomiesHist
+                        r += st.zoomies_reduction
+                    if LmrGradGood | LmrGradBad != 0 and not gives_check and depth >= LmrGradMinDepth and (LmrGradHistMax == 0 or abs(quiet_scores[i]) < LmrGradHistMax)
+                        child_static_eval = evaluate_corrected(st, board)
+                        let gradient = -child_static_eval - static_eval
+                        if LmrGradGood != 0 and gradient >= LmrGradGood: r -= 1
+                        if LmrGradBad != 0 and gradient <= -LmrGradBad: r += 1
+                else
+                    r += QkeepLmr
+                if r < 1: r = 1
+                reduction = min(r, depth - 2)
+
+            score = -alpha_beta[them](st, board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true, true, NoMove, child_in_check, child_static_eval)
+            if score > alpha and (reduction > 0 or score < beta)
+                var new_depth = depth - 1
+                if reduction > 0 and score > best_score + DoDeeperMargin: new_depth += 1
+                score = -alpha_beta[them](st, board, new_depth, -beta, -alpha, ply + 1, true, is_pv ? false : not cut_node, NoMove, child_in_check)
+
+        board.unmake(move)
+
+        if st.stop_requested: return 0
+        if score > best_score
+            best_score = score
+            best_move = move
+            if ply == 0
+                st.pv_move = move
+                st.best_move_effort_nodes = st.node_count - root_nodes_before
+
+        if score > alpha: alpha = score
+        if alpha < beta: continue
+
+        if not excluded_search
+            st.update_capture_histories(board, move, is_quiet, &tried_noisy[0], tried_noisy_count, depth)
+            if is_quiet
+                st.update_quiet_histories(board, us, move, &tried_quiets[0], tried_quiet_count, depth, previous1, previous2, pawn_base)
+                if st.killers[ply * 2] != move
+                    st.killers[ply * 2 + 1] = st.killers[ply * 2]
+                    st.killers[ply * 2] = move
+                if previous1 >= 0: st.counter_moves[previous1] = move
+            else
+                st.punish_quiets(board, us, NoMove, &tried_quiets[0], tried_quiet_count, depth, previous1, previous2, pawn_base)
+        break
+
+    let store_flag = best_score >= beta ? Lower : best_score > alpha_original ? Exact : Upper
+
+    if not in_check and not excluded_search and abs(best_score) < MateBound and best_move.is_quiet and not (store_flag == Lower and best_score <= static_eval) and not (store_flag == Upper and best_score >= static_eval)
+        st.update_correction_history(board, depth, best_score - static_eval)
+
+    if not excluded_search: st.tt.store(key, best_move, score_to_tt(best_score, ply), depth, store_flag, tt_pv)
+    return best_score
+
+init
+    refresh_search_tables()
+    for sq in 0..64
+        let file = sq & 7
+        let rank = sq >> 3
+        var neighbours: Bitboard = 0
+        if file > 0: neighbours |= FileA << (file - 1)
+        if file < 7: neighbours |= FileA << (file + 1)
+        var ahead: Bitboard = 0
+        var behind: Bitboard = 0
+        for r in rank + 1..8
+            ahead |= Rank1 << 8 * r
+        for r in 0..rank
+            behind |= Rank1 << 8 * r
+        outpost_front_span[sq] = neighbours & ahead
+        outpost_front_span[64 + sq] = neighbours & behind

@@ -1,0 +1,46 @@
+use movegen
+use fen
+use text
+use fens
+
+fn perft[us: Side](board: *Board, depth: int) -> i64
+    var moves: [MaxMoves]Move = undefined
+    let n = legal(board, &moves[0])
+    if depth <= 1: return n
+    var leaves: i64 = 0
+    for i in 0..n
+        board.make_unhashed(moves[i])
+        leaves += perft[us.other](board, depth - 1)
+        board.unmake_unhashed(moves[i])
+    return leaves
+
+struct PerftCase
+    fen: str
+    depth: int
+    expected: i64
+
+const PerftSuite = [
+    PerftCase(StartposFen, 6, 119060324),
+    PerftCase(KiwipeteFen, 5, 193690690),
+    PerftCase(EndgameFen, 6, 11030083),
+    PerftCase(TacticalFen, 5, 15833292),
+    PerftCase(PromotionsFen, 5, 89941194),
+    PerftCase(MidgameFen, 5, 164075551),
+]
+
+fn perft_suite()
+    let board = new Board
+    var a: [32]u8 = undefined
+    var total_nodes: i64 = 0
+    var all_ok = true
+    let start = now_ns()
+    for case in PerftSuite
+        board.load_fen(case.fen)
+        let nodes = perft[board.side](board, case.depth)
+        let ok = nodes == case.expected
+        all_ok = all_ok and ok
+        total_nodes += nodes
+        print("  {ok ? "ok  " : "FAIL"} d{case.depth} {grouped(nodes, a[0..32]):14}   {case.fen}")
+    let ms = elapsed_since(start)
+    print("  ---- total {grouped(total_nodes, a[0..32]):14} nodes  {ms:6} ms   [{all_ok ? "all correct" : "MISMATCH!"}]")
+    free(board)
