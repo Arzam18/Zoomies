@@ -1,0 +1,117 @@
+use primitives
+use score
+
+enum TtFlag: u8
+    NoFlag = 0
+    Exact = 1
+    Lower = 2
+    Upper = 3
+
+struct TtEntry
+    move: Move
+    score: int
+    depth: int
+    flag: TtFlag
+    was_pv: bool
+
+const NoTtEntry = TtEntry(NoMove, 0, 0, NoFlag, false)
+
+struct TtSlot
+    check: u64
+    data: u64
+
+struct TranspositionTable
+    slots: *TtSlot
+    mask: u64
+    generation: u64
+
+    fn resize(megabytes: int)
+        let wanted = megabytes as i64 * 1024 * 1024 / sizeof(TtSlot)
+        var count: i64 = 1
+        while count * 2 <= wanted
+            count *= 2
+        if slots != null: free(slots)
+        slots = alloc[TtSlot](count + 4)
+        mask = (count - 1) as u64
+        generation = 0
+
+    fn clear()
+        zero(slots, (mask + 1 + 4) as i64)
+        generation = 0
+
+    fn new_search()
+        generation = (generation + 1) & 63
+
+    fn hashfull() -> int
+        let sample = min(1000, mask + 1) as int
+        var used = 0
+        for i in 0..sample
+            let data = atomic_load(&slots[i].data)
+            if data >> 40 & 3 != 0 and data >> 42 & 63 == generation: used += 1
+        return used * 1000 / max(1, sample)
+
+    @inline
+    fn first_slot(key: u64) -> *TtSlot
+        return slots + (key & mask & ~1)
+
+    @inline
+    fn preload(key: u64)
+        prefetch(first_slot(key))
+
+    @inline
+    fn probe(key: u64) -> TtEntry
+        let first = first_slot(key)
+        for w in 0..2
+            let slot = first + w
+            let data = atomic_load(&slot.data)
+            let check = atomic_load(&slot.check)
+            if check ^ data == key and data >> 40 & 3 != 0
+                return TtEntry((data & 0xFFFF) as Move, (data >> 16) as i16, (data >> 32) as u8, (data >> 40 & 3) as TtFlag, data >> 48 & 1 != 0)
+        return NoTtEntry
+
+    fn store(key: u64, move: Move, score: int, depth: int, flag: TtFlag, was_pv: bool)
+        let slot = choose_slot(key)
+        let old_data = atomic_load(&slot.data)
+        let old_check = atomic_load(&slot.check)
+        let same_position = old_check ^ old_data == key
+        let old_flag = old_data >> 40 & 3
+        let old_depth = (old_data >> 32 & 0xFF) as int
+        let old_generation = old_data >> 42 & 63
+
+        let effective_depth = depth + (flag == Exact ? 2 : 0)
+        if old_flag != 0 and old_generation == generation and old_depth > effective_depth: return
+
+        let kept = move != NoMove ? move as u64 : same_position ? old_data & 0xFFFF : 0
+        let data = kept | (score as u16 as u64) << 16 | (depth as u8 as u64) << 32 | (flag as u64 | generation << 2) << 40 | (was_pv ? 1 << 48 : 0)
+        atomic_store(&slot.data, data)
+        atomic_store(&slot.check, key ^ data)
+
+    fn choose_slot(key: u64) -> *TtSlot
+        let first = first_slot(key)
+        var best = first
+        var best_score = int.max
+        for w in 0..2
+            let slot = first + w
+            let data = atomic_load(&slot.data)
+            let check = atomic_load(&slot.check)
+            if check ^ data == key or data >> 40 & 3 == 0: return slot
+            let score = (data >> 42 & 63 == generation ? 512 : 0) + (data >> 32 & 0xFF) as int
+            if score < best_score
+                best_score = score
+                best = slot
+        return best
+
+fn new_table(megabytes: int) -> *TranspositionTable
+    let table = new TranspositionTable
+    table.resize(megabytes)
+    return table
+
+fn score_to_tt(score: int, ply: int) -> int
+    if score >= MateBound: return score + ply
+    if score <= -MateBound: return score - ply
+    return score
+
+fn score_from_tt(score: int, ply: int) -> int
+    if score >= MateBound: return score - ply
+    if score <= -MateBound: return score + ply
+    return score

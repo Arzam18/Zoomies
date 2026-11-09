@@ -1,0 +1,144 @@
+use make
+use rays
+
+const StartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+
+const PieceLetters = ".?PpNnBbRrQqKk"
+
+extend Board
+    fn load_fen(fen: str) -> bool
+        var at: i64 = 0
+        let placement_field = next_word(fen, ref at)
+        let side_field = next_word(fen, ref at)
+        let castling_field = next_word(fen, ref at)
+        let en_passant_field = next_word(fen, ref at)
+        let clock_field = next_word(fen, ref at)
+
+        var placement: [64]Piece
+        var square = 56
+        var kings = [0, 0]
+        for c in 0..placement_field.len
+            let symbol = placement_field[c]
+            if symbol >= '0' and symbol <= '9'
+                square += symbol - '0'
+            elif symbol == '/'
+                square -= 16
+            else
+                let piece = piece_from_letter(symbol)
+                if piece != NoPiece and square >= 0 and square < 64
+                    placement[square] = piece
+                    if piece.kind == King: kings[piece.side] += 1
+                if piece != NoPiece or symbol == '.' or symbol == '~' or symbol == '>': square += 1
+        if kings[White] != 1 or kings[Black] != 1: return false
+
+        zero(&bb)
+        zero(&squares)
+        ply = 0
+        zero(&history[0])
+        history[0].en_passant = Square.none
+        reset_accumulators()
+        for sq in 0..64
+            if placement[sq] != NoPiece: put(placement[sq], sq)
+        side = side_field.len == 0 or side_field[0] == 'w' ? White : Black
+
+        for i in 0..4
+            castle_rook_from[i] = Square.none
+            castle_king_to[i] = Square.none
+            castle_rook_to[i] = Square.none
+            castle_empty[i] = 0
+            castle_king_path[i] = 0
+        zero(&castle_clear)
+        var rights: u8 = 0
+        for c in 0..castling_field.len
+            let symbol = castling_field[c]
+            if symbol == '-': continue
+            let colour = symbol >= 'a' ? Black : White
+            let upper = symbol >= 'a' ? symbol - 32 : symbol
+            let king = king_square(colour)
+            var rook_from = Square.none
+            var kingside = false
+            if upper == 'K'
+                kingside = true
+                rook_from = find_castle_rook(colour, king, true)
+            elif upper == 'Q'
+                rook_from = find_castle_rook(colour, king, false)
+            elif upper >= 'A' and upper <= 'H'
+                rook_from = Square(upper - 'A', king.rank)
+                kingside = rook_from.file > king.file
+            if rook_from == Square.none: continue
+            let i = colour << 1 | (kingside ? 0 : 1)
+            rights |= 1 << i
+            build_castle(i, king, rook_from, kingside)
+        history[0].castling = rights
+
+        history[0].en_passant = read_en_passant(en_passant_field)
+        history[0].clock = clock_digits(clock_field)
+        key = compute_key()
+        history[0].key = key
+        return true
+
+    fn find_castle_rook(side: Side, king: Square, kingside: bool) -> Square
+        let rook = Piece.of(side, Rook)
+        if kingside
+            var file = 7
+            while file > king.file
+                if squares[Square(file, king.rank)] == rook: return Square(file, king.rank)
+                file -= 1
+        else
+            for file in 0..king.file
+                if squares[Square(file, king.rank)] == rook: return Square(file, king.rank)
+        return Square.none
+
+    fn build_castle(i: int, king_from: Square, rook_from: Square, kingside: bool)
+        let king_to = Square(kingside ? 6 : 2, king_from.rank)
+        let rook_to = Square(kingside ? 5 : 3, king_from.rank)
+        castle_rook_from[i] = rook_from
+        castle_king_to[i] = king_to
+        castle_rook_to[i] = rook_to
+        let king_between = king_from == king_to ? 0 : line_between(king_from, king_to)
+        let rook_between = rook_from == rook_to ? 0 : line_between(rook_from, rook_to)
+        castle_empty[i] = (king_between | king_to.bit | rook_between | rook_to.bit) & ~king_from.bit & ~rook_from.bit
+        castle_king_path[i] = king_between | king_to.bit
+        castle_clear[rook_from] |= 1 << i
+        castle_clear[king_from] |= i < 2 ? WhiteKingside | WhiteQueenside : BlackKingside | BlackQueenside
+
+    fn read_en_passant(field: str) -> Square
+        if field.len < 2 or field[0] == '-': return Square.none
+        let file = field[0] - 'a'
+        let rank = field[1] - '1'
+        let white = side == White
+        if file < 0 or file > 7 or rank != (white ? 5 : 2): return Square.none
+        let target = Square(file, rank)
+        if squares[target] != NoPiece: return Square.none
+        let victim = target + (white ? -8 : 8)
+        return squares[victim] == Piece.of(side.other, Pawn) ? target : Square.none
+
+    fn move_text(move: Move, buffer: []u8) -> str
+        if chess960 and move.is_castle
+            return format(buffer, "{move.from}{castle_rook_origin(side, move.kind == CastleKingside)}")
+        return plain_move_text(move, buffer)
+
+fn plain_move_text(move: Move, buffer: []u8) -> str
+    if not move.is_promotion: return format(buffer, "{move.from}{move.to}")
+    return format(buffer, "{move.from}{move.to}{"nbrq"[move.promotion - Knight]:c}")
+
+fn piece_from_letter(letter: u8) -> Piece
+    for i in 2..PieceLimit
+        if PieceLetters[i] == letter: return i as Piece
+    return NoPiece
+
+fn clock_digits(field: str) -> int
+    var value = 0
+    var i = 0
+    while i < field.len and field[i] >= '0' and field[i] <= '9'
+        value = value * 10 + (field[i] - '0')
+        i += 1
+    return value
+
+fn next_word(text: str, ref at: i64) -> str
+    while at < text.len and text[at] == ' '
+        at += 1
+    let start = at
+    while at < text.len and text[at] != ' '
+        at += 1
+    return text[start..at]

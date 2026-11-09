@@ -1,0 +1,5 @@
+const MateValue = 30000
+const MateBound = MateValue - 1000
+const Infinity = 32000
+const NoStaticEval = int.min / 2
+const MaximumPly = 128

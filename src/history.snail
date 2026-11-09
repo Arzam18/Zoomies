@@ -1,0 +1,106 @@
+use state
+use order
+use eval
+
+const MaxHistory = 8192
+const CorrectionGrain = 256
+const CorrectionWeight = 256
+const CorrectionMax = 32 * CorrectionGrain
+
+fn mix_key(value: u64) -> u64
+    var x = value
+    x ^= x >> 33
+    x *= 0xFF51_AFD7_ED55_8CCD
+    x ^= x >> 33
+    x *= 0xC4CE_B9FE_1A85_EC53
+    x ^= x >> 33
+    return x
+
+@inline
+fn history_index(side: Side, move: Move) -> int
+    return side << 12 | move.from << 6 | move.to
+
+@inline
+fn piece_to_index(board: *Board, move: Move) -> int
+    return board.squares[move.from] << 6 | move.to
+
+fn pawn_hash(board: *Board) -> u64
+    return mix_key(mix_key(board.pieces(White, Pawn)) ^ board.pieces(Black, Pawn))
+
+fn pawn_history_base(board: *Board) -> int
+    return (pawn_hash(board) & (PawnHistorySize - 1)) as int * PieceToCount
+
+@inline
+fn history_bonus(depth: int) -> int
+    return min(HistBonusCap, HistBonusQuad * depth * depth + HistBonusLin * depth + 16)
+
+@inline
+fn gravity(ref entry: int, bonus: int)
+    entry += bonus - entry * abs(bonus) / MaxHistory
+
+@inline
+fn gravity_short(entry: *i16, bonus: int)
+    let value = *entry
+    *entry = (value + bonus - value * abs(bonus) / MaxHistory) as i16
+
+extend SearchState
+    fn quiet_history_score(board: *Board, side: Side, move: Move, previous1: int, previous2: int, pawn_base: int) -> int
+        let piece_to = piece_to_index(board, move)
+        var score = quiet_history[history_index(side, move)] + pawn_history[pawn_base + piece_to]
+        if previous1 >= 0: score += continuation_history_1[previous1 * PieceToCount + piece_to]
+        if previous2 >= 0: score += continuation_history_2[previous2 * PieceToCount + piece_to]
+        return score
+
+    fn update_quiet_history(board: *Board, side: Side, move: Move, bonus: int, previous1: int, previous2: int, pawn_base: int)
+        let piece_to = piece_to_index(board, move)
+        gravity(ref quiet_history[history_index(side, move)], bonus)
+        gravity_short(&pawn_history[pawn_base + piece_to], bonus)
+        if previous1 >= 0: gravity_short(&continuation_history_1[previous1 * PieceToCount + piece_to], bonus)
+        if previous2 >= 0: gravity_short(&continuation_history_2[previous2 * PieceToCount + piece_to], bonus)
+
+    fn update_quiet_histories(board: *Board, side: Side, cutoff: Move, tried: *Move, tried_count: int, depth: int, previous1: int, previous2: int, pawn_base: int)
+        update_quiet_history(board, side, cutoff, history_bonus(depth), previous1, previous2, pawn_base)
+        punish_quiets(board, side, cutoff, tried, tried_count, depth, previous1, previous2, pawn_base)
+
+    fn punish_quiets(board: *Board, side: Side, cutoff: Move, tried: *Move, tried_count: int, depth: int, previous1: int, previous2: int, pawn_base: int)
+        let malus = -history_bonus(depth)
+        for i in 0..tried_count
+            if tried[i] != cutoff: update_quiet_history(board, side, tried[i], malus, previous1, previous2, pawn_base)
+
+    fn update_capture_histories(board: *Board, cutoff: Move, cutoff_quiet: bool, tried: *Move, tried_count: int, depth: int)
+        let bonus = history_bonus(depth)
+        if not cutoff_quiet: gravity_short(&capture_history[capture_history_index(board, cutoff)], bonus)
+        for i in 0..tried_count
+            if tried[i] != cutoff: gravity_short(&capture_history[capture_history_index(board, tried[i])], -bonus)
+
+    fn correct_eval(board: *Board, raw: int) -> int
+        var correction = pawn_correction[correction_index(board)] as int
+        if CorrNonPawn != 0
+            let non_pawn = (non_pawn_correction[non_pawn_correction_index(board, White)] as int) + (non_pawn_correction[non_pawn_correction_index(board, Black)] as int)
+            correction += non_pawn * CorrNonPawn / 256
+        return clamp(raw + correction / CorrectionGrain, -MateBound + 1, MateBound - 1)
+
+    fn update_correction_history(board: *Board, depth: int, diff: int)
+        let weight = min(depth + 1, CorrWeightCap)
+        blend_correction(&pawn_correction[correction_index(board)], diff, weight)
+        blend_correction(&non_pawn_correction[non_pawn_correction_index(board, White)], diff, weight)
+        blend_correction(&non_pawn_correction[non_pawn_correction_index(board, Black)], diff, weight)
+
+fn blend_correction(entry: *i16, diff: int, weight: int)
+    let value = ((*entry) as i64 * (CorrectionWeight - weight) + diff as i64 * CorrectionGrain * weight) / CorrectionWeight
+    *entry = clamp(value, -CorrectionMax, CorrectionMax) as i16
+
+fn correction_index(board: *Board) -> int
+    return board.side * CorrectionHistorySize + (pawn_hash(board) & (CorrectionHistorySize - 1)) as int
+
+fn non_pawn_correction_index(board: *Board, side: Side) -> int
+    var h = mix_key(board.pieces(side, Knight) + 0x9E37_79B9_7F4A_7C15)
+    h = mix_key(h ^ board.pieces(side, Bishop))
+    h = mix_key(h ^ board.pieces(side, Rook))
+    h = mix_key(h ^ board.pieces(side, Queen))
+    h = mix_key(h ^ board.pieces(side, King))
+    return (side * 2 + board.side) * CorrectionHistorySize + (h & (CorrectionHistorySize - 1)) as int
+
+@inline
+fn evaluate_corrected(st: *SearchState, board: *Board) -> int
+    return st.correct_eval(board, evaluate(board))

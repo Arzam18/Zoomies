@@ -1,0 +1,6 @@
+use nnue
+
+fn evaluate(board: *Board) -> int
+    var cp = nnue_evaluate(board)
+    cp = cp * max(R50Damp - board.clock(), 0) / R50Damp
+    return cp

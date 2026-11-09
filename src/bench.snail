@@ -1,0 +1,27 @@
+use search
+use fens
+
+const BenchPositions = [StartposFen, KiwipeteFen, MidgameFen, TacticalFen, EndgameFen, PromotionsFen]
+
+fn run_bench(depth: int)
+    let search = new_search()
+    search.suppress_output = true
+    let board = new Board
+    board.load_fen(StartposFen)
+    search.find_best_move(board, SearchLimits(max_depth: min(depth, 6)))
+
+    var total_nodes: i64 = 0
+    var total_ms: i64 = 0
+    var a: [32]u8 = undefined
+    var b: [32]u8 = undefined
+    for fen in BenchPositions
+        board.load_fen(fen)
+        let best = search.find_best_move(board, SearchLimits(max_depth: depth))
+        total_nodes += search.last_node_count
+        total_ms += search.last_elapsed_ms
+        let nps = search.last_elapsed_ms > 0 ? search.last_node_count * 1000 / search.last_elapsed_ms : 0
+        let best_text = best == NoMove ? "----" : plain_move_text(best, b[0..32])
+        print("  d{search.last_depth:-2} {grouped(search.last_node_count, a[0..32]):12} nodes  {search.last_elapsed_ms:6} ms  {nps / 1000000.0:6.2} Mnps  score {search.last_score:6}  bm {best_text}")
+
+    let nps = total_ms > 0 ? total_nodes * 1000 / total_ms : 0
+    print("bench depth {depth}: {grouped(total_nodes, a[0..32])} nodes  {total_ms} ms  {nps / 1000000.0:.2} Mnps")

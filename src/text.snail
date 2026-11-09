@@ -1,0 +1,107 @@
+const LineCapacity = 16384
+
+struct Line
+    bytes: [LineCapacity]u8
+    length: int
+
+    fn rest() -> []u8
+        return bytes[length..LineCapacity]
+
+    fn add(text: str)
+        let n = min(text.len, LineCapacity - 1 - length)
+        copy(&bytes[length], text.ptr, n)
+        length += n as int
+
+    fn text() -> str
+        return bytes[0..length] as str
+
+    fn send()
+        print("{text()}")
+        length = 0
+
+fn grouped(n: i64, buffer: []u8) -> str
+    var digits: [24]u8 = undefined
+    var count = 0
+    var rest: u64 = n < 0 ? ~(n as u64) + 1 : n as u64
+    loop
+        digits[count] = '0' + (rest % 10) as u8
+        count += 1
+        rest /= 10
+        if rest == 0: break
+    var at = 0
+    if n < 0
+        buffer[0] = '-'
+        at = 1
+    var i = count - 1
+    while i >= 0
+        buffer[at] = digits[i]
+        at += 1
+        if i > 0 and i % 3 == 0
+            buffer[at] = ','
+            at += 1
+        i -= 1
+    return buffer[0..at] as str
+
+fn is_space(c: u8) -> bool
+    return c == ' ' or c >= 9 and c <= 13
+
+fn try_parse(text: str, low: i64, high: i64) -> (i64, bool)
+    var i: i64 = 0
+    var end = text.len
+    while i < end and is_space(text[i])
+        i += 1
+    while end > i and is_space(text[end - 1])
+        end -= 1
+    var negative = false
+    if i < end and (text[i] == '-' or text[i] == '+')
+        negative = text[i] == '-'
+        i += 1
+    if i >= end: return 0, false
+    let limit = negative ? ~(low as u64) + 1 : high as u64
+    var value: u64 = 0
+    while i < end
+        let c = text[i]
+        if c < '0' or c > '9': return 0, false
+        if value > (limit - (c - '0') as u64) / 10: return 0, false
+        value = value * 10 + (c - '0') as u64
+        i += 1
+    return (negative ? ~value + 1 : value) as i64, true
+
+fn try_parse_int(text: str) -> (int, bool)
+    let (value, ok) = try_parse(text, -2147483648, 2147483647)
+    return value as int, ok
+
+fn try_parse_long(text: str) -> (i64, bool)
+    return try_parse(text, i64.min, i64.max)
+
+fn split_words(line: str, words: *str, capacity: int) -> int
+    var count = 0
+    var at: i64 = 0
+    while at < line.len and count < capacity
+        while at < line.len and line[at] == ' '
+            at += 1
+        if at >= line.len: break
+        let start = at
+        while at < line.len and line[at] != ' '
+            at += 1
+        words[count] = line[start..at]
+        count += 1
+    return count
+
+fn index_of(words: *str, count: int, word: str, from: int = 0) -> int
+    for i in from..count
+        if words[i] == word: return i
+    return -1
+
+@inline
+fn lower_case(c: u8) -> u8
+    return c >= 'A' and c <= 'Z' ? c + 32 : c
+
+fn equals_ignoring_case(a: str, b: str) -> bool
+    if a.len != b.len: return false
+    for i in 0..a.len
+        if lower_case(a[i]) != lower_case(b[i]): return false
+    return true
+
+fn elapsed_since(start_ns: i64) -> i64
+    return (now_ns() - start_ns) / 1000000

@@ -1,0 +1,95 @@
+use movegen
+use captures
+use history
+
+@nosave
+fn quiescence[us: Side](st: *SearchState, board: *Board, alpha_in: int, beta: int, ply: int, in_check: bool) -> int
+    const them = us.other
+    var alpha = alpha_in
+    if st.stop_requested: return 0
+    if st.node_count & 8191 == 0 and st.reached_limit()
+        st.stop_requested = true
+        return 0
+
+    st.node_count += 1
+    if ply > st.selective_depth: st.selective_depth = ply
+
+    let key = board.key
+    let tt = st.tt.probe(key)
+    let tt_hit = tt.flag != NoFlag
+    let tt_score = tt_hit ? score_from_tt(tt.score, ply) : 0
+    if tt_hit and beta - alpha <= 1
+        if tt.flag == Exact or tt.flag == Lower and tt_score >= beta or tt.flag == Upper and tt_score <= alpha
+            return tt_score
+    let tt_move = tt_hit ? tt.move : NoMove
+    let tt_pv = beta - alpha > 1 or tt_hit and tt.was_pv
+
+    var best_score = -Infinity
+    var best_move = NoMove
+    var stand_pat = 0
+
+    if not in_check
+        stand_pat = evaluate_corrected(st, board)
+        if tt_hit and abs(tt_score) < MateBound and (tt.flag == Exact or tt.flag == Lower and tt_score > stand_pat or tt.flag == Upper and tt_score < stand_pat)
+            stand_pat = tt_score
+
+        best_score = stand_pat
+        if stand_pat >= beta
+            st.tt.store(key, NoMove, score_to_tt(stand_pat, ply), 0, Lower, tt_pv)
+            return stand_pat
+        if stand_pat > alpha: alpha = stand_pat
+        if ply >= MaximumPly - 1: return stand_pat
+
+        if alpha > -MateBound
+            var max_gain = board.pieces(them, Queen) ? QueenValue : board.pieces(them, Rook) ? RookValue : board.pieces(them, Bishop) ? BishopValue : board.pieces(them, Knight) ? KnightValue : PawnValue
+            if board.pieces(us, Pawn) & (us == White ? Rank7 : Rank2): max_gain += QueenValue - PawnValue
+            if stand_pat + max_gain + DeltaMargin <= alpha: return stand_pat
+    elif ply >= MaximumPly - 1
+        return evaluate_corrected(st, board)
+
+    var moves: [MaxMoves]Move = undefined
+    let minimum_gain = alpha > -MateBound ? alpha - stand_pat - DeltaMargin : int.min
+    let move_count = in_check ? legal(board, &moves[0]) : pseudo_legal_captures(board, &moves[0], minimum_gain)
+    if move_count == 0 and in_check: return -MateValue + ply
+
+    var fixed = 0
+    if tt_move != NoMove
+        for i in 0..move_count
+            if moves[i] != tt_move: continue
+            swap_moves(&moves[0], 0, i)
+            fixed = 1
+            break
+    order_tactical_moves(board, &moves[fixed], move_count - fixed, &st.capture_history[0], false)
+
+    for i in 0..move_count
+        let move = moves[i]
+        if not in_check
+            if alpha > -MateBound
+                var gain = 0
+                if move.is_capture: gain += move.kind == EnPassant ? PawnValue : KindValue[board.squares[move.to].kind]
+                if move.is_promotion: gain += KindValue[move.promotion] - PawnValue
+                if stand_pat + gain + DeltaMargin <= alpha: continue
+
+            if not see_ge(board, move): continue
+            if not is_legal_tactical(board, move): continue
+        elif best_score > -MateBound
+            if move.is_quiet: continue
+            if move.is_capture and not see_ge(board, move): continue
+
+        let next_key = board.key_after(move)
+        st.tt.preload(next_key)
+        board.make_keyed(move, next_key)
+        let score = -quiescence[them](st, board, -beta, -alpha, ply + 1, board.in_check[them]())
+        board.unmake(move)
+
+        if st.stop_requested: return 0
+        if score > best_score
+            best_score = score
+            best_move = move
+        if score >= beta
+            st.tt.store(key, move, score_to_tt(score, ply), 0, Lower, tt_pv)
+            return score
+        if score > alpha: alpha = score
+
+    st.tt.store(key, best_move, score_to_tt(best_score, ply), 0, Upper, tt_pv)
+    return best_score

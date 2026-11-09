@@ -1,0 +1,19 @@
+use state
+
+var move_overhead_ms: i64 = 30
+
+const DefaultSoftDivisor = 20
+
+fn allocate_time(clock_ms: i64, increment_ms: i64, moves_to_go: int) -> SearchLimits
+    let remaining = max(1, clock_ms - max(0, move_overhead_ms))
+    var soft: i64 = 0
+    var hard_cap: i64 = 0
+    if moves_to_go > 0
+        soft = remaining / (moves_to_go + 1) + increment_ms / 2
+        hard_cap = moves_to_go == 1 ? remaining * 3 / 4 : remaining / 3
+    else
+        soft = remaining / DefaultSoftDivisor + increment_ms / 2
+        hard_cap = remaining / 3
+    soft = clamp(soft, 1, remaining)
+    let hard = clamp(min(soft * 4, hard_cap), soft, remaining)
+    return SearchLimits(soft_time_ms: soft, move_time_ms: hard)

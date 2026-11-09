@@ -1,0 +1,73 @@
+use board
+use material
+
+const SeeKingValue = 20000
+
+@inline
+fn see_value(kind: Kind) -> int
+    return kind == King ? SeeKingValue : KindValue[kind]
+
+fn see_ge(board: *Board, move: Move, threshold: int = 0) -> bool
+    if move.is_promotion or move.kind == EnPassant: return 0 >= threshold
+    return see_balance(board, move, threshold)
+
+@noinline
+fn see_balance(board: *Board, move: Move, threshold: int) -> bool
+    let to = move.to
+    let victim = board.squares[to]
+    var swap = (victim == NoPiece ? 0 : see_value(victim.kind)) - threshold
+    if swap < 0: return false
+
+    swap = see_value(board.squares[move.from].kind) - swap
+    if swap <= 0: return true
+
+    var occupied = board.occupied() & ~move.from.bit
+    let diagonal = board.bishops_queens(White) | board.bishops_queens(Black)
+    let straight = board.rooks_queens(White) | board.rooks_queens(Black)
+    var attackers = board.attackers_to(to, occupied)
+    var side = board.side.other
+    var result = 1
+
+    loop
+        attackers &= occupied
+        let side_attackers = attackers & board.occupancy(side)
+        if not side_attackers: break
+        result ^= 1
+
+        var b = side_attackers & board.pieces(side, Pawn)
+        if b
+            swap = PawnValue - swap
+            if swap < result: break
+            occupied ^= b & (0 - b)
+            attackers |= bishop_attacks(to, occupied) & diagonal
+        else
+            b = side_attackers & board.pieces(side, Knight)
+            if b
+                swap = KnightValue - swap
+                if swap < result: break
+                occupied ^= b & (0 - b)
+            else
+                b = side_attackers & board.pieces(side, Bishop)
+                if b
+                    swap = BishopValue - swap
+                    if swap < result: break
+                    occupied ^= b & (0 - b)
+                    attackers |= bishop_attacks(to, occupied) & diagonal
+                else
+                    b = side_attackers & board.pieces(side, Rook)
+                    if b
+                        swap = RookValue - swap
+                        if swap < result: break
+                        occupied ^= b & (0 - b)
+                        attackers |= rook_attacks(to, occupied) & straight
+                    else
+                        b = side_attackers & board.pieces(side, Queen)
+                        if b
+                            swap = QueenValue - swap
+                            if swap < result: break
+                            occupied ^= b & (0 - b)
+                            attackers |= bishop_attacks(to, occupied) & diagonal | rook_attacks(to, occupied) & straight
+                        else
+                            return (attackers & board.occupancy(side.other) ? result ^ 1 : result) != 0
+        side = side.other
+    return result != 0

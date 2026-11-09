@@ -1,0 +1,279 @@
+use alphabeta
+use fen
+
+const MaxThreads = 1024
+const StabilityScale = [260, 113, 69, 56, 52, 51, 50, 50]
+const EffortMinDepth = 8
+const EffortHighThreshold = 96
+const EffortHighScale = 65
+const EffortMediumThreshold = 85
+const EffortMediumScale = 85
+const EffortLowThreshold = 33
+const EffortLowScale = 135
+const SoftScaleFloor = 40
+const SoftScaleCeiling = 300
+const ScoreDropMinDepth = 6
+
+struct ThreadResult
+    best_move: Move
+    score: int
+    depth: int
+
+struct SearchHelper
+    search: *Search
+    state: *SearchState
+    board: *Board
+    limits: SearchLimits
+    index: int
+    result: ThreadResult
+
+struct Search
+    state: *SearchState
+    thread_count: int
+    helpers: [MaxThreads]*SearchHelper
+    helper_count: int
+    helper_threads: [MaxThreads]u64
+    suppress_output: bool
+
+    last_node_count: i64
+    last_elapsed_ms: i64
+    last_score: int
+    last_depth: int
+
+    fn stop()
+        state.stop_requested = true
+        for i in 0..helper_count
+            helpers[i].state.stop_requested = true
+
+    fn reset_stop_request()
+        state.stop_requested = false
+        for i in 0..helper_count
+            helpers[i].state.stop_requested = false
+
+    fn set_threads(count: int)
+        thread_count = max(1, count)
+        let wanted = thread_count - 1
+        while helper_count < wanted
+            let helper = new SearchHelper
+            helper.search = self
+            helper.state = new_search_state(state.tt)
+            helper.board = new Board
+            helper.index = helper_count + 1
+            helpers[helper_count] = helper
+            helper_count += 1
+        while helper_count > wanted
+            helper_count -= 1
+            let helper = helpers[helper_count]
+            if helper.board.nnue != null: nnue_free_state(helper.board.nnue)
+            free(helper.board)
+            free(helper.state)
+            free(helper)
+
+    fn new_game()
+        state.tt.clear()
+        state.clear_history()
+        for i in 0..helper_count
+            helpers[i].state.clear_history()
+
+    fn resize_hash(megabytes: int)
+        state.tt.resize(megabytes)
+
+    fn clear_hash()
+        state.tt.clear()
+
+    fn find_best_move(board: *Board, limits: SearchLimits) -> Move
+        if thread_count <= 1 or helper_count == 0
+            let solo = iterative_deepening(state, board, limits, 0, true)
+            state.stop_requested = false
+            publish_stats(solo)
+            return solo.best_move
+        return find_best_move_parallel(board, limits)
+
+    fn find_best_move_parallel(board: *Board, limits: SearchLimits) -> Move
+        var main_limits = limits
+        var helper_limits = limits
+        if limits.max_nodes > 0
+            let share = max(1, limits.max_nodes / thread_count)
+            main_limits.max_nodes = share
+            helper_limits.max_nodes = share
+
+        for i in 0..helper_count
+            let helper = helpers[i]
+            let own = helper.board.nnue
+            *helper.board = *board
+            helper.board.nnue = own
+            if own != null: nnue_reset(own)
+            helper.limits = helper_limits
+            helper.result = ThreadResult(NoMove, 0, 0)
+            helper_threads[i] = spawn(run_helper, helper)
+
+        let main_result = iterative_deepening(state, board, main_limits, 0, true)
+        stop()
+        for i in 0..helper_count
+            join(helper_threads[i])
+        reset_stop_request()
+
+        var best = main_result
+        for i in 0..helper_count
+            let r = helpers[i].result
+            if r.best_move == NoMove: continue
+            if r.depth > best.depth or r.depth == best.depth and r.score > best.score: best = r
+
+        publish_stats(best)
+        return best.best_move
+
+    fn publish_stats(voted: ThreadResult)
+        last_node_count = aggregate_nodes()
+        last_elapsed_ms = state.elapsed_ms()
+        last_score = voted.score
+        last_depth = voted.depth
+
+    fn aggregate_nodes() -> i64
+        var nodes = atomic_load(&state.node_count)
+        for i in 0..helper_count
+            nodes += atomic_load(&helpers[i].state.node_count)
+        return nodes
+
+    fn iterative_deepening(st: *SearchState, board: *Board, limits: SearchLimits, thread_index: int, is_main: bool) -> ThreadResult
+        st.reset(limits, is_main)
+
+        var root_moves: [MaxMoves]Move = undefined
+        let root_move_count = legal_moves(board, &root_moves[0])
+        if root_move_count == 0: return ThreadResult(NoMove, 0, 0)
+        st.pv_move = root_moves[0]
+
+        let instamove = is_main and root_move_count == 1 and limits.soft_time_ms > 0 and limits.max_depth <= 0 and limits.max_nodes <= 0 and not limits.until_stopped
+        let max_depth = limits.max_depth > 0 ? limits.max_depth : MaximumPly - 1
+        var last_score = 0
+        var completed_depth = 0
+        var previous_best = NoMove
+        var stability = 0
+
+        var depth = is_main ? 0 : thread_index & 1
+        loop
+            depth += 1
+            if depth > max_depth: break
+            st.root_depth = depth
+            st.zoomies_reduction = zoomies_depth_reduction(depth, last_score)
+            let iteration_start = st.node_count
+            st.best_move_effort_nodes = 0
+
+            var alpha = -Infinity
+            var beta = Infinity
+            var delta = AspDelta
+            if depth >= AspMinDepth
+                alpha = max(last_score - delta, -Infinity)
+                beta = min(last_score + delta, Infinity)
+
+            var score = 0
+            var fail_high_streak = 0
+            loop
+                let search_depth = max(depth - min(fail_high_streak, AspFailHighReduce), 1)
+                score = alpha_beta[board.side](st, board, search_depth, alpha, beta, 0)
+                if st.stop_requested: break
+                if score <= alpha
+                    alpha = max(score - delta, -Infinity)
+                    fail_high_streak = 0
+                elif score >= beta
+                    beta = min(score + delta, Infinity)
+                    fail_high_streak += 1
+                else
+                    break
+                delta = delta * AspWiden / 16
+            if st.stop_requested and depth > 1: break
+
+            let previous_score = last_score
+            last_score = score
+            completed_depth = depth
+
+            let iteration_nodes = max(1, st.node_count - iteration_start)
+            let effort_percent = (100 * st.best_move_effort_nodes / iteration_nodes) as int
+
+            if is_main and not suppress_output: print_iteration(st, board, depth, score, effort_percent)
+
+            if st.reached_limit(): break
+            if not is_main: continue
+            if instamove: break
+
+            stability = st.pv_move == previous_best ? min(stability + 1, 7) : 0
+            previous_best = st.pv_move
+
+            var effort_scale = 100
+            if depth >= EffortMinDepth
+                effort_scale = effort_percent >= EffortHighThreshold ? EffortHighScale : effort_percent >= EffortMediumThreshold ? EffortMediumScale : effort_percent <= EffortLowThreshold ? EffortLowScale : 100
+
+            var score_drop_scale = 100
+            if depth >= ScoreDropMinDepth
+                score_drop_scale = clamp(100 + (previous_score - score - TmScoreDropMargin) * TmScoreDropSlope, 100, TmScoreDropMax)
+
+            let shift_scale = depth >= ScoreDropMinDepth and abs(score - previous_score) >= TmShiftCp ? TmShiftScale : 100
+            let combined = clamp(StabilityScale[stability] * effort_scale * score_drop_scale / 10000 * shift_scale / 100, SoftScaleFloor, SoftScaleCeiling)
+            let soft_limit = st.has_soft_limit ? st.soft_time_limit_ms * combined / 100 : st.soft_time_limit_ms
+            if not st.until_stopped and st.elapsed_ms() >= soft_limit: break
+
+        return ThreadResult(st.pv_move, last_score, completed_depth)
+
+    fn print_iteration(st: *SearchState, board: *Board, depth: int, score: int, effort_percent: int)
+        let total_nodes = aggregate_nodes()
+        let elapsed = st.elapsed_ms()
+        let nps = elapsed > 0 ? total_nodes * 1000 / elapsed : total_nodes
+        var line: Line
+        line.add(format(line.rest(), "info depth {depth} seldepth {st.selective_depth} score "))
+        if score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - score + 1) / 2}"))
+        elif score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + score + 1) / 2)}"))
+        else: line.add(format(line.rest(), "cp {score}"))
+        line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} effort {effort_percent} pv"))
+        add_principal_variation(&line, board, depth, score)
+        line.send()
+
+    fn add_principal_variation(line: *Line, board: *Board, max_length: int, root_score: int)
+        var moves: [MaxMoves]Move = undefined
+        var played: [MaximumPly]Move = undefined
+        var text: [16]u8 = undefined
+        var count = 0
+        var current = state.pv_move
+        while count < max_length and count < MaximumPly and current != NoMove
+            let n = legal_moves(board, &moves[0])
+            var legal = false
+            for i in 0..n
+                if moves[i] == current
+                    legal = true
+                    break
+            if not legal: break
+
+            line.add(" ")
+            line.add(board.move_text(current, text[0..16]))
+            board.play(current)
+            played[count] = current
+            count += 1
+
+            let entry = state.tt.probe(board.key)
+            if entry.flag != Exact: break
+            let node_score = score_from_tt(entry.score, count)
+            if node_score != (count & 1 == 0 ? root_score : -root_score): break
+            current = entry.move
+
+        var i = count - 1
+        while i >= 0
+            board.unmake[board.side.other](played[i])
+            i -= 1
+
+fn run_helper(helper: *SearchHelper)
+    helper.result = helper.search.iterative_deepening(helper.state, helper.board, helper.limits, helper.index, false)
+
+fn zoomies_depth_reduction(depth: int, last_score: int) -> int
+    let start = ZoomiesStart
+    if depth <= start: return 0
+    let full = max(ZoomiesFull, start + 1)
+    let last = max(ZoomiesEnd, full + 1)
+    let top = ZoomiesMax
+    let bottom = min(ZoomiesFloor, top)
+    var zoomies = depth <= full ? top * (depth - start) / (full - start) : max(top - (top - bottom) * (depth - full) / (last - full), bottom)
+    if ZoomiesDecisive > 0 and abs(last_score) >= ZoomiesDecisive: zoomies += 1
+    return zoomies
+
+fn new_search() -> *Search
+    let search = new Search
+    search.state = new_search_state(new_table(16))
+    search.thread_count = 1
+    return search

@@ -1,0 +1,41 @@
+use primitives
+
+struct Sink
+    buffer: *Move
+    written: int
+
+    @inline
+    fn add_piece_moves(from: Square, targets: Bitboard, kind: MoveKind)
+        let shared = from | kind << 12
+        var n = written
+        for to in targets
+            buffer[n] = (shared | to << 6) as Move
+            n += 1
+        written = n
+
+    @inline
+    fn add_pawn_moves(targets: Bitboard, step: int, kind: MoveKind)
+        let kind_bits = kind << 12
+        var n = written
+        for to in targets
+            buffer[n] = (kind_bits | to << 6 | to - step) as Move
+            n += 1
+        written = n
+
+    @inline
+    fn add_promotions(targets: Bitboard, step: int, capture: bool)
+        let knight_bits = (capture ? CapturePromoteKnight : PromoteKnight) << 12
+        var n = written
+        for to in targets
+            let to_knight = knight_bits | to << 6 | to - step
+            buffer[n] = (to_knight | 3 << 12) as Move
+            buffer[n + 1] = to_knight as Move
+            buffer[n + 2] = (to_knight | 2 << 12) as Move
+            buffer[n + 3] = (to_knight | 1 << 12) as Move
+            n += 4
+        written = n
+
+    @inline
+    fn add_move(from: Square, to: Square, kind: MoveKind)
+        buffer[written] = Move(from, to, kind)
+        written += 1

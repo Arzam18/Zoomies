@@ -1,0 +1,65 @@
+use board
+use sink
+use material
+
+fn pseudo_legal_captures[us: Side](board: *Board, buffer: *Move, minimum_gain: int) -> int
+    const them = us.other
+    var sink = Sink(buffer)
+
+    let theirs = board.occupancy(them)
+    let occupied = board.occupancy(us) | theirs
+    let any_victim = theirs & ~board.pieces(them, King)
+    let victims = minimum_gain < PawnValue ? any_victim : victims_worth_more_than(board, minimum_gain)
+
+    let pawns = board.pieces(us, Pawn)
+    let west = capture_west(pawns)
+    let east = capture_east(pawns)
+    let promotion = promotion_rank()
+
+    sink.add_pawn_moves(west & any_victim & promotion, west_step(), CapturePromoteQueen)
+    sink.add_pawn_moves(east & any_victim & promotion, east_step(), CapturePromoteQueen)
+
+    let king = board.king_square(us)
+    sink.add_piece_moves(king, king_attacks(king) & victims, Capture)
+
+    sink.add_pawn_moves(west & victims & ~promotion, west_step(), Capture)
+    sink.add_pawn_moves(east & victims & ~promotion, east_step(), Capture)
+
+    let en_passant = board.en_passant()
+    if en_passant != Square.none and minimum_gain < PawnValue
+        if en_passant in west: sink.add_move(en_passant - west_step(), en_passant, EnPassant)
+        if en_passant in east: sink.add_move(en_passant - east_step(), en_passant, EnPassant)
+
+    for from in board.pieces(us, Knight)
+        sink.add_piece_moves(from, knight_attacks(from) & victims, Capture)
+    for from in board.pieces(us, Bishop)
+        sink.add_piece_moves(from, bishop_attacks(from, occupied) & victims, Capture)
+    for from in board.pieces(us, Rook)
+        sink.add_piece_moves(from, rook_attacks(from, occupied) & victims, Capture)
+    for from in board.pieces(us, Queen)
+        sink.add_piece_moves(from, queen_attacks(from, occupied) & victims, Capture)
+
+    sink.add_pawn_moves(push(pawns) & ~occupied & promotion, push_step(), PromoteQueen)
+    return sink.written
+
+fn victims_worth_more_than[us: Side](board: *Board, minimum_gain: int) -> Bitboard
+    var victims: Bitboard = 0
+    for kind in 2..6
+        if KindValue[kind] > minimum_gain: victims |= board.pieces(us.other, kind as Kind)
+    return victims
+
+@inline
+fn is_legal_tactical[us: Side](board: *Board, move: Move) -> bool
+    const them = us.other
+    let king = board.king_square(us)
+    let from = move.from
+    let to = move.to
+    if from == king: return not board.is_attacked(to, board.occupied() ^ from.bit)
+
+    let en_passant = move.kind == EnPassant
+    if not en_passant and not (rook_reach(king) | bishop_reach(king)) & from.bit: return true
+    var after = board.occupied() ^ from.bit | to.bit
+    if en_passant: after ^= (to - push_step()).bit
+    let remaining = ~to.bit
+    if rook_attacks(king, after) & board.rooks_queens(them) & remaining: return false
+    return not bishop_attacks(king, after) & board.bishops_queens(them) & remaining

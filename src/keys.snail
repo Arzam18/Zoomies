@@ -1,0 +1,44 @@
+use primitives
+
+struct ZobristRandom
+    state: u64
+
+    fn next() -> u64
+        state ^= state >> 12
+        state ^= state << 25
+        state ^= state >> 27
+        return state * 2685821657736338717
+
+var key_black_to_move: u64
+var key_piece_square: [16 * 64]u64
+var key_castling: [16]u64
+var key_en_passant_file: [8]u64
+
+@inline
+fn piece_key(piece: Piece, sq: Square) -> u64
+    return key_piece_square[piece << 6 | sq]
+
+@inline
+fn castling_key(rights: u8) -> u64
+    return key_castling[rights & 15]
+
+@inline
+fn en_passant_key(sq: Square) -> u64
+    return key_en_passant_file[sq & 7]
+
+@inline
+fn state_key(rights: u8, en_passant: Square) -> u64
+    return en_passant != Square.none ? castling_key(rights) ^ en_passant_key(en_passant) : castling_key(rights)
+
+init
+    var random = ZobristRandom(70026072)
+    key_black_to_move = random.next()
+    for code in 0..15
+        let kind = code & 7
+        for sq in 0..64
+            let key = random.next()
+            if kind < 6: key_piece_square[Piece.of((code >> 3) as Side, (kind + 1) as Kind) << 6 | sq] = key
+    for rights in 0..16
+        key_castling[rights] = random.next()
+    for file in 0..8
+        key_en_passant_file[file] = random.next()
