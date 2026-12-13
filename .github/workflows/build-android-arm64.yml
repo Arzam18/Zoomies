@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       network_sha256:
-        description: Optional SHA-256 of src/best.nnue (recommended when downloading by URL).
+        description: Optional SHA-256 override for a different compatible network; the known Zoomies v6.0 network hash is enforced by default.
         required: false
         type: string
 
