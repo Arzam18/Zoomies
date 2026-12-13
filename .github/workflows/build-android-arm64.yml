@@ -1,0 +1,114 @@
+name: Build Zoomies Android ARM64 NEON
+
+on:
+  workflow_dispatch:
+    inputs:
+      network_url:
+        description: Optional direct URL for the official best.nnue network (leave blank when committed at repository root).
+        required: false
+        type: string
+      network_sha256:
+        description: Optional SHA-256 of best.nnue (recommended when downloading by URL).
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zoomies-android-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Android Bionic ARM64 NEON
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Zoomies
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK and NDK r30
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools ndk;30.0.16248370'
+
+      - name: Export Android NDK path
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_SDK_ROOT/ndk/30.0.16248370"
+          test -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+      - name: Install pinned Snail compiler 0.1.15
+        shell: bash
+        env:
+          SNAIL_VERSION: '0.1.15'
+        run: |
+          set -euo pipefail
+          ASSET="snailc-${SNAIL_VERSION}-x86_64-linux.tar.gz"
+          BASE="https://github.com/CodeAdopter/Snail/releases/download/v${SNAIL_VERSION}"
+          mkdir -p "$RUNNER_TEMP/snailc"
+          curl --fail --show-error --location --retry 5 --retry-all-errors \
+            "$BASE/$ASSET" -o "$RUNNER_TEMP/$ASSET"
+          curl --fail --show-error --location --retry 5 --retry-all-errors \
+            "$BASE/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          CHECKSUM_LINE="$(grep -F "$ASSET" "$RUNNER_TEMP/SHA256SUMS.txt" | head -n 1 || true)"
+          if [[ -z "$CHECKSUM_LINE" ]]; then
+            echo "::error::No SHA-256 entry for $ASSET in the official release checksum list."
+            exit 1
+          fi
+          EXPECTED="$(printf '%s\n' "$CHECKSUM_LINE" | awk '{print $1}')"
+          ACTUAL="$(sha256sum "$RUNNER_TEMP/$ASSET" | awk '{print $1}')"
+          if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+            echo "::error::Snail compiler archive SHA-256 mismatch."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/$ASSET" -C "$RUNNER_TEMP/snailc"
+          SNAILC_PATH="$(find "$RUNNER_TEMP/snailc" -type f -path '*/bin/snailc' -perm -u+x -print -quit)"
+          if [[ -z "$SNAILC_PATH" ]]; then
+            echo "::error::Could not locate bin/snailc in the official archive."
+            exit 1
+          fi
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          "$SNAILC_PATH" setup --no-path --no-editor --no-skills
+          "$SNAILC_PATH" version
+          echo "SNAILC=$SNAILC_PATH" >> "$GITHUB_ENV"
+
+      - name: Acquire optional NNUE network
+        shell: bash
+        env:
+          NETWORK_URL: ${{ inputs.network_url }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${NETWORK_URL:-}" ]]; then
+            curl --fail --show-error --location --retry 8 --retry-all-errors \
+              --retry-delay 3 --connect-timeout 30 --max-time 1200 \
+              "$NETWORK_URL" --output best.nnue
+          fi
+          if [[ ! -s best.nnue ]]; then
+            echo "::error::best.nnue is missing. Commit it at the repository root or provide network_url when starting this workflow."
+            exit 1
+          fi
+
+      - name: Build and verify Android ARM64 executable
+        shell: bash
+        env:
+          ANDROID_API: '24'
+          NETWORK_SHA256: ${{ inputs.network_sha256 }}
+        run: |
+          set -euo pipefail
+          bash -n scripts/build-android.sh
+          bash scripts/build-android.sh
+
+      - name: Upload Android ARM64 NEON executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zoomies-Android-ARM64-NEON
+          path: |
+            build/android-arm64/zoomies-android-arm64-neon
+            build/android-arm64/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 9
