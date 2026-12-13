@@ -222,7 +222,7 @@ struct Search
         if score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - score + 1) / 2}"))
         elif score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + score + 1) / 2)}"))
         else: line.add(format(line.rest(), "cp {score}"))
-        // alpha_beta returns the root side-to-move perspective; keep that sign for UCI.
+        // Keep the root side-to-move score sign for UCI output.
         line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} pv"))
         add_principal_variation(&line, board, depth)
         line.send()
