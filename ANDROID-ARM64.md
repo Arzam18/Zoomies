@@ -43,11 +43,11 @@ provides the Linux UAPI `MADV_HUGEPAGE` value if an older NDK header omits it.
 
 ## NNUE requirement
 
-The project source embeds `best.nnue` at compile time. Put the exact network at
-the repository root:
+The project source embeds `best.nnue` from the `src/` directory at compile time. Put the exact network at
+the inside `src/`, beside `nnue.snail`:
 
 ```text
-best.nnue
+src/best.nnue
 ```
 
 The source validates the `ZOO768P1` marker and this build validates the file's
