@@ -38,7 +38,7 @@ done
 TARGET="aarch64-linux-android${ANDROID_API}"
 SYSROOT="$TOOLCHAIN/sysroot"
 export PATH="$TOOLCHAIN/bin:$PATH"
-NETWORK="$ROOT/best.nnue"
+NETWORK="$ROOT/src/best.nnue"
 GENERATED_C="$ROOT/.zoomies-android-generated.c"
 OUT_DIR="$ROOT/build/android-arm64"
 OUTPUT="$OUT_DIR/zoomies-android-arm64-neon"
@@ -46,8 +46,8 @@ OUTPUT="$OUT_DIR/zoomies-android-arm64-neon"
 if [[ ! -s "$NETWORK" ]]; then
     cat >&2 <<'MSG'
 ERROR: Zoomies' NNUE file is missing.
-Place the official network at the repository root as:
-  best.nnue
+Place the official network beside nnue.snail as:
+  src/best.nnue
 Or start the GitHub Actions workflow with the optional network_url input.
 The expected file is 12,617,812 bytes and begins with the ZOO768P1 marker.
 MSG
@@ -112,7 +112,7 @@ printf '==> Building Zoomies for %s (ARMv8-A NEON baseline)\n' "$TARGET"
 "$CLANG" \
     --target="$TARGET" \
     --sysroot="$SYSROOT" \
-    --embed-dir="$ROOT" \
+    --embed-dir="$ROOT/src" \
     -std=gnu23 \
     -D_GNU_SOURCE=1 \
     -O3 \
@@ -204,7 +204,7 @@ fi
     echo "Android NDK: $ANDROID_NDK_HOME"
     echo "Clang: $CLANG_VERSION"
     echo "Snail compiler: $($SNAILC version | tr '\n' ' ')"
-    echo "NNUE: best.nnue"
+    echo "NNUE: src/best.nnue"
     echo "NNUE SHA-256: $(sha256sum "$NETWORK" | awk '{print $1}')"
     echo "Executable SHA-256: $(sha256sum "$OUTPUT" | awk '{print $1}')"
     echo "ELF interpreter: /system/bin/linker64"
