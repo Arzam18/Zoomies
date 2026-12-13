@@ -7,7 +7,10 @@ cd "$ROOT"
 ANDROID_API="${ANDROID_API:-24}"
 ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 SNAILC="${SNAILC:-}"
-NETWORK_SHA256="${NETWORK_SHA256:-}"
+# Pin the known Zoomies v6.0 network by default. Set NETWORK_SHA256 only
+# when intentionally building with a different compatible network.
+EXPECTED_NETWORK_SHA256="b0a1dcb620c711783d2bc2181459249b96db49e99fe5bb41a44ae1e7779bca1f"
+NETWORK_SHA256="${NETWORK_SHA256:-$EXPECTED_NETWORK_SHA256}"
 
 if [[ -z "$ANDROID_NDK_HOME" || ! -d "$ANDROID_NDK_HOME" ]]; then
     echo "ERROR: Set ANDROID_NDK_HOME to the installed Android NDK directory." >&2
