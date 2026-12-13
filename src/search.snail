@@ -218,29 +218,35 @@ struct Search
         let elapsed = st.elapsed_ms()
         let nps = elapsed > 0 ? total_nodes * 1000 / elapsed : total_nodes
         var line: Line
-        line.add(format(line.rest(), "info depth {depth} seldepth {st.selective_depth} score "))
+        line.add(format(line.rest(), "info depth {depth} seldepth {st.selective_depth} multipv 1 score "))
         if score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - score + 1) / 2}"))
         elif score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + score + 1) / 2)}"))
         else: line.add(format(line.rest(), "cp {score}"))
         # alpha_beta returns the root side-to-move perspective; keep that sign for UCI.
         line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} pv"))
-        add_principal_variation(&line, board, depth)
+        add_principal_variation(st, &line, board, depth)
         line.send()
 
-    fn add_principal_variation(line: *Line, board: *Board, max_length: int)
-        var moves: [MaxMoves]Move = undefined
+    fn add_principal_variation(st: *SearchState, line: *Line, board: *Board, max_length: int)
+        var legal_moves_buffer: [MaxMoves]Move = undefined
         var played: [MaximumPly]Move = undefined
         var text: [16]u8 = undefined
-        let length = min(state.pv_length[0], min(max_length, MaximumPly))
+        let length = min(max_length, MaximumPly)
+        var current = st.pv_move
         var count = 0
+
+        # The root move comes from the completed root search. Continue from
+        # the TT only after applying and validating each move on the live board.
         while count < length
-            let current = state.pv_line[count]
+            if count > 0
+                let entry = st.tt.probe(board.key)
+                current = entry.move
             if current == NoMove: break
 
-            let n = legal_moves(board, &moves[0])
+            let n = legal_moves(board, &legal_moves_buffer[0])
             var legal = false
             for i in 0..n
-                if moves[i] == current
+                if legal_moves_buffer[i] == current
                     legal = true
                     break
             if not legal: break

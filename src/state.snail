@@ -20,8 +20,6 @@ struct SearchState
     until_stopped: bool
     stop_requested: bool @volatile
     pv_move: Move
-    pv_line: [MaximumPly * MaximumPly]Move
-    pv_length: [MaximumPly]int
     best_move_effort_nodes: i64
     selective_depth: int
     root_depth: int
@@ -60,22 +58,11 @@ struct SearchState
         has_soft_limit = limits.soft_time_ms > 0
         node_limit = limits.max_nodes
         pv_move = NoMove
-        zero(&pv_line)
-        zero(&pv_length)
         best_move_effort_nodes = 0
         selective_depth = 0
         zero(&killers)
         for i in 0..MaximumPly
             played_piece_to[i] = -1
-
-    fn update_pv(ply: int, move: Move)
-        if ply < 0 or ply >= MaximumPly: return
-        let child_length = ply + 1 < MaximumPly ? min(pv_length[ply + 1], MaximumPly - ply - 1) : 0
-        let row = ply * MaximumPly
-        pv_line[row] = move
-        for i in 0..child_length
-            pv_line[row + i + 1] = pv_line[(ply + 1) * MaximumPly + i]
-        pv_length[ply] = child_length + 1
 
     fn clear_history()
         zero(&quiet_history)
