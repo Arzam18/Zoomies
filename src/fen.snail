@@ -63,7 +63,7 @@ extend Board
             elif upper == 'Q'
                 rook_from = find_castle_rook(colour, king, false)
             elif upper >= 'A' and upper <= 'H'
-                rook_from = Square(upper - 'A', king.rank)
+                rook_from = Square.at(upper - 'A', king.rank)
                 kingside = rook_from.file > king.file
             if rook_from == Square.none: continue
             let i = colour << 1 | (kingside ? 0 : 1)
@@ -82,16 +82,16 @@ extend Board
         if kingside
             var file = 7
             while file > king.file
-                if squares[Square(file, king.rank)] == rook: return Square(file, king.rank)
+                if squares[Square.at(file, king.rank)] == rook: return Square.at(file, king.rank)
                 file -= 1
         else
             for file in 0..king.file
-                if squares[Square(file, king.rank)] == rook: return Square(file, king.rank)
+                if squares[Square.at(file, king.rank)] == rook: return Square.at(file, king.rank)
         return Square.none
 
     fn build_castle(i: int, king_from: Square, rook_from: Square, kingside: bool)
-        let king_to = Square(kingside ? 6 : 2, king_from.rank)
-        let rook_to = Square(kingside ? 5 : 3, king_from.rank)
+        let king_to = Square.at(kingside ? 6 : 2, king_from.rank)
+        let rook_to = Square.at(kingside ? 5 : 3, king_from.rank)
         castle_rook_from[i] = rook_from
         castle_king_to[i] = king_to
         castle_rook_to[i] = rook_to
@@ -108,7 +108,7 @@ extend Board
         let rank = field[1] - '1'
         let white = side == White
         if file < 0 or file > 7 or rank != (white ? 5 : 2): return Square.none
-        let target = Square(file, rank)
+        let target = Square.at(file, rank)
         if squares[target] != NoPiece: return Square.none
         let victim = target + (white ? -8 : 8)
         return squares[victim] == Piece.of(side.other, Pawn) ? target : Square.none
