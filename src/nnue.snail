@@ -154,8 +154,8 @@ fn nnue_on_play(board: *Board, us: Side, move: Move)
     let s1 = parent_half(st, next, 1)
     if s0 == null or s1 == null: return
 
-    // Update both feature-transformer accumulators only. The child score is
-    // computed later by nnue_evaluate() from the completed board and its side.
+    # Update both feature-transformer accumulators only. The child score is
+    # computed later by nnue_evaluate() from the completed board and its side.
     let base0 = bucket_base(board, 0)
     let base1 = bucket_base(board, 1)
     apply(board, level, 0, base0, s0, st.half(next, 0))
@@ -189,7 +189,7 @@ fn nnue_evaluate(board: *Board) -> int
     let bucket = output_bucket(board)
     let white = resolve_half(board, st, index, 0)
     let black = resolve_half(board, st, index, 1)
-    // NNUE scores are returned from the current side-to-move's perspective.
+    # NNUE scores are returned from the current side-to-move's perspective.
     let score = board.side == White ? output(white, black, bucket) : output(black, white, bucket)
     level.score = score as i16
     level.has_score = nnue_score_generation
