@@ -87,3 +87,12 @@ The script checks the AArch64 ELF type, Android linker, Bionic dependencies,
 16 KiB segment alignment, and presence of vector-register instructions in the
 final disassembly. GitHub Actions additionally uploads the executable as an
 artifact.
+
+
+### NNUE identity check
+
+The build pins the known Zoomies v6.0 `src/best.nnue` file by default:
+
+`b0a1dcb620c711783d2bc2181459249b96db49e99fe5bb41a44ae1e7779bca1f`
+
+The size and `ZOO768P1` marker are still checked. To intentionally use a different compatible network, set the workflow's `network_sha256` input to that file's SHA-256. Leaving the input blank enforces the pinned hash.
