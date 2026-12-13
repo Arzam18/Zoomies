@@ -116,16 +116,6 @@ fn output_bucket(board: *Board) -> int
     let queens = board.pieces(White, Queen) | board.pieces(Black, Queen)
     return output_bucket_for(board.occupied().count, queens ? 1 : 0)
 
-fn output_bucket_after(board: *Board, move: Move, captured: Piece) -> int
-    var queens = board.pieces(White, Queen) | board.pieces(Black, Queen)
-    var pieces = board.occupied().count
-    let to_bit = move.to.bit
-    if move.is_capture
-        pieces -= 1
-        if move.kind != EnPassant and captured.kind == Queen: queens &= ~to_bit
-    if move.kind == PromoteQueen or move.kind == CapturePromoteQueen: queens |= to_bit
-    return output_bucket_for(pieces, queens ? 1 : 0)
-
 fn castle_squares(board: *Board, us: Side, move: Move) -> (int, int, int, int)
     let kingside = move.kind == CastleKingside
     if chess960
@@ -164,11 +154,13 @@ fn nnue_on_play(board: *Board, us: Side, move: Move)
     let s1 = parent_half(st, next, 1)
     if s0 == null or s1 == null: return
 
-    let bucket = output_bucket_after(board, move, captured)
-    let sum = fused_apply_output(board, level, s0, s1, st.half(next, 0), us.other, bucket)
+    // Update both feature-transformer accumulators only. The child score is
+    // computed later by nnue_evaluate() from the completed board and its side.
+    let base0 = bucket_base(board, 0)
+    let base1 = bucket_base(board, 1)
+    apply(board, level, 0, base0, s0, st.half(next, 0))
+    apply(board, level, 1, base1, s1, st.half(next, 1))
     level.valid = 3
-    level.score = pairwise_centipawns(sum + out_bias[bucket]) as i16
-    level.has_score = nnue_score_generation
 
 fn nnue_on_play_null(board: *Board)
     let st = board.nnue
@@ -197,6 +189,7 @@ fn nnue_evaluate(board: *Board) -> int
     let bucket = output_bucket(board)
     let white = resolve_half(board, st, index, 0)
     let black = resolve_half(board, st, index, 1)
+    // NNUE scores are returned from the current side-to-move's perspective.
     let score = board.side == White ? output(white, black, bucket) : output(black, white, bucket)
     level.score = score as i16
     level.has_score = nnue_score_generation
@@ -261,34 +254,6 @@ fn apply(board: *Board, level: *NnueLevel, p: int, base: int, source: *i16, targ
             let rook = Piece.of(us, Rook)
             add_add_sub_sub(target, source, feature_row(p, base, king, king_to), feature_row(p, base, rook, rook_to), feature_row(p, base, king, king_from), feature_row(p, base, rook, rook_from))
 
-fn fused_apply_output(board: *Board, level: *NnueLevel, s0: *i16, s1: *i16, target: *i16, stm: Side, bucket: int) -> i64
-    let base0 = bucket_base(board, 0)
-    let base1 = bucket_base(board, 1)
-    let move = level.move
-    let to = move.to as int
-    let from = move.from as int
-    let us = level.us
-    let piece = level.piece
-    let w = out_weights + bucket * NnueL1
-    match move.kind
-        Quiet, DoublePush
-            return fused_add_sub(s0, s1, target, feature_row(0, base0, piece, to), feature_row(0, base0, piece, from), feature_row(1, base1, piece, to), feature_row(1, base1, piece, from), w, stm)
-        Capture
-            let captured = level.captured
-            return fused_add_sub_sub(s0, s1, target, feature_row(0, base0, piece, to), feature_row(0, base0, piece, from), feature_row(0, base0, captured, to), feature_row(1, base1, piece, to), feature_row(1, base1, piece, from), feature_row(1, base1, captured, to), w, stm)
-        EnPassant
-            let captured = Piece.of(us.other, Pawn)
-            let victim = us == White ? to - 8 : to + 8
-            return fused_add_sub_sub(s0, s1, target, feature_row(0, base0, piece, to), feature_row(0, base0, piece, from), feature_row(0, base0, captured, victim), feature_row(1, base1, piece, to), feature_row(1, base1, piece, from), feature_row(1, base1, captured, victim), w, stm)
-        PromoteKnight, PromoteBishop, PromoteRook, PromoteQueen
-            let promoted = Piece.of(us, move.promotion)
-            let pawn = Piece.of(us, Pawn)
-            return fused_add_sub(s0, s1, target, feature_row(0, base0, promoted, to), feature_row(0, base0, pawn, from), feature_row(1, base1, promoted, to), feature_row(1, base1, pawn, from), w, stm)
-    let promoted = Piece.of(us, move.promotion)
-    let pawn = Piece.of(us, Pawn)
-    let captured = level.captured
-    return fused_add_sub_sub(s0, s1, target, feature_row(0, base0, promoted, to), feature_row(0, base0, pawn, from), feature_row(0, base0, captured, to), feature_row(1, base1, promoted, to), feature_row(1, base1, pawn, from), feature_row(1, base1, captured, to), w, stm)
-
 fn refresh_half(board: *Board, st: *NnueState, p: int, target: *i16)
     let bucket = king_bucket[board.king_square(p as Side) ^ orient(p)]
     let e = p * NnueKingBuckets + bucket
@@ -326,59 +291,16 @@ fn pair_activation(lo: i16x16, hi: i16x16) -> i16x16
     return ((min(product, i16x16.splat(32639)) + i16x16.splat(128)) as u16x16 >> 8) as i16x16
 
 @inline
-fn dot_lanes(acc: i32x16, activation: i16x16, w: *i16) -> i32x16
-    return acc + (activation as u16x16 as i32x16) * (i16x16.load(w) as i32x16)
-
-@inline
 fn dot_half(half: *i16, w: *i16) -> i64
     var acc = i32x16.splat(0)
     var j = 0
     while j < NnuePairs
-        acc = dot_lanes(acc, pair_activation(i16x16.load(half + j), i16x16.load(half + NnuePairs + j)), w + j)
+        let activation = pair_activation(i16x16.load(half + j), i16x16.load(half + NnuePairs + j))
+        acc = acc + (activation as u16x16 as i32x16) * (i16x16.load(w + j) as i32x16)
         j += 16
     return acc.sum
 
-fn fused_add_sub(s0: *i16, s1: *i16, target: *i16, a0: *i16, b0: *i16, a1: *i16, b1: *i16, w: *i16, stm: Side) -> i64
-    var sum: i64 = 0
-    for p in 0..2
-        let s = p == 0 ? s0 : s1
-        let d = target + p * NnueL1
-        let a = p == 0 ? a0 : a1
-        let b = p == 0 ? b0 : b1
-        let wp = w + (p ^ stm) * NnuePairs
-        var acc = i32x16.splat(0)
-        var j = 0
-        while j < NnuePairs
-            let lo = i16x16.load(s + j) + i16x16.load(a + j) - i16x16.load(b + j)
-            let hi = i16x16.load(s + NnuePairs + j) + i16x16.load(a + NnuePairs + j) - i16x16.load(b + NnuePairs + j)
-            lo.store(d + j)
-            hi.store(d + NnuePairs + j)
-            acc = dot_lanes(acc, pair_activation(lo, hi), wp + j)
-            j += 16
-        sum += acc.sum
-    return sum
-
-fn fused_add_sub_sub(s0: *i16, s1: *i16, target: *i16, a0: *i16, b0: *i16, c0: *i16, a1: *i16, b1: *i16, c1: *i16, w: *i16, stm: Side) -> i64
-    var sum: i64 = 0
-    for p in 0..2
-        let s = p == 0 ? s0 : s1
-        let d = target + p * NnueL1
-        let a = p == 0 ? a0 : a1
-        let b = p == 0 ? b0 : b1
-        let c = p == 0 ? c0 : c1
-        let wp = w + (p ^ stm) * NnuePairs
-        var acc = i32x16.splat(0)
-        var j = 0
-        while j < NnuePairs
-            let lo = i16x16.load(s + j) + i16x16.load(a + j) - i16x16.load(b + j) - i16x16.load(c + j)
-            let hi = i16x16.load(s + NnuePairs + j) + i16x16.load(a + NnuePairs + j) - i16x16.load(b + NnuePairs + j) - i16x16.load(c + NnuePairs + j)
-            lo.store(d + j)
-            hi.store(d + NnuePairs + j)
-            acc = dot_lanes(acc, pair_activation(lo, hi), wp + j)
-            j += 16
-        sum += acc.sum
-    return sum
-
+@inline
 fn add_row(acc: *i16, row: *i16)
     var j = 0
     while j < NnueL1

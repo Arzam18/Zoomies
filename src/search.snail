@@ -189,7 +189,7 @@ struct Search
             let iteration_nodes = max(1, st.node_count - iteration_start)
             let effort_percent = (100 * st.best_move_effort_nodes / iteration_nodes) as int
 
-            if is_main and not suppress_output: print_iteration(st, board, depth, score, effort_percent)
+            if is_main and not suppress_output: print_iteration(st, board, depth, score)
 
             if st.reached_limit(): break
             if not is_main: continue
@@ -213,7 +213,7 @@ struct Search
 
         return ThreadResult(st.pv_move, last_score, completed_depth)
 
-    fn print_iteration(st: *SearchState, board: *Board, depth: int, score: int, effort_percent: int)
+    fn print_iteration(st: *SearchState, board: *Board, depth: int, score: int)
         let total_nodes = aggregate_nodes()
         let elapsed = st.elapsed_ms()
         let nps = elapsed > 0 ? total_nodes * 1000 / elapsed : total_nodes
@@ -222,17 +222,21 @@ struct Search
         if score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - score + 1) / 2}"))
         elif score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + score + 1) / 2)}"))
         else: line.add(format(line.rest(), "cp {score}"))
-        line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} effort {effort_percent} pv"))
-        add_principal_variation(&line, board, depth, score)
+        // alpha_beta returns the root side-to-move perspective; keep that sign for UCI.
+        line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} pv"))
+        add_principal_variation(&line, board, depth)
         line.send()
 
-    fn add_principal_variation(line: *Line, board: *Board, max_length: int, root_score: int)
+    fn add_principal_variation(line: *Line, board: *Board, max_length: int)
         var moves: [MaxMoves]Move = undefined
         var played: [MaximumPly]Move = undefined
         var text: [16]u8 = undefined
+        let length = min(state.pv_length[0], min(max_length, MaximumPly))
         var count = 0
-        var current = state.pv_move
-        while count < max_length and count < MaximumPly and current != NoMove
+        while count < length
+            let current = state.pv_line[count]
+            if current == NoMove: break
+
             let n = legal_moves(board, &moves[0])
             var legal = false
             for i in 0..n
@@ -246,12 +250,6 @@ struct Search
             board.play(current)
             played[count] = current
             count += 1
-
-            let entry = state.tt.probe(board.key)
-            if entry.flag != Exact: break
-            let node_score = score_from_tt(entry.score, count)
-            if node_score != (count & 1 == 0 ? root_score : -root_score): break
-            current = entry.move
 
         var i = count - 1
         while i >= 0
