@@ -121,7 +121,7 @@ fn tune_refresh()
     refresh_search_tables()
     nnue_refresh_tune()
 
-fn tune_set(name: str, value: str) -> bool
+fn zoomies_apply_tune_option(name: str, value: str) -> bool
     for i in 0..tune_count
         let e = &tune_entries[i]
         if not equals_ignoring_case(e.name, name): continue

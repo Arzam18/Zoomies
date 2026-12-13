@@ -121,7 +121,7 @@ fn set_option(search: *Search, words: *str, count: int)
     elif equals_ignoring_case(option, "uci_chess960")
         chess960 = has_value and equals_ignoring_case(value, "true")
     else
-        tune_set(option, value)
+        zoomies_apply_tune_option(option, value)
 
 fn set_position(board: *Board, words: *str, count: int) -> bool
     var next = 2
