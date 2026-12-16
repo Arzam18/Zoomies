@@ -3,3 +3,7 @@ const MateBound = MateValue - 1000
 const Infinity = 32000
 const NoStaticEval = int.min / 2
 const MaximumPly = 128
+
+# GUI compatibility switch: true reports White-relative display scores.
+# Set false to preserve standard UCI side-to-move-relative scores.
+var uci_white_perspective: bool = true

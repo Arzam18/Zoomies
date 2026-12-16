@@ -1,4 +1,7 @@
 use bench
+use eval
+use nnue
+use score
 use perft
 use time
 
@@ -69,7 +72,12 @@ fn uci_loop()
                 uci.searching = true
                 uci.search_thread = spawn(run_uci_search, uci)
         elif command == "stop"
-            uci.search.stop()
+            # Join the worker before accepting the next command. This guarantees
+            # its bestmove is emitted before a following position/go can race it.
+            uci.stop_search()
+        elif command == "eval"
+            uci.stop_search()
+            print_static_eval(uci.board)
         elif command == "bench"
             uci.stop_search()
             var depth = DefaultBenchDepth
@@ -89,6 +97,7 @@ fn print_identity()
     print("option name Move Overhead type spin default {move_overhead_ms} min 0 max 5000")
     print("option name Clear Hash type button")
     print("option name UCI_Chess960 type check default {chess960 ? "true" : "false"}")
+    print("option name UCI_WhitePerspective type check default {uci_white_perspective ? "true" : "false"}")
     for i in 0..tune_count
         let e = &tune_entries[i]
         print("option name {e.name} type spin default {e.default} min {e.min} max {e.max}")
@@ -120,6 +129,8 @@ fn set_option(search: *Search, words: *str, count: int)
         search.clear_hash()
     elif equals_ignoring_case(option, "uci_chess960")
         chess960 = has_value and equals_ignoring_case(value, "true")
+    elif equals_ignoring_case(option, "uci_whiteperspective")
+        uci_white_perspective = has_value and equals_ignoring_case(value, "true")
     else
         zoomies_apply_tune_option(option, value)
 
@@ -215,3 +226,20 @@ fn run_uci_perft(board: *Board, words: *str, count: int, perft_index: int)
         let (parsed, ok) = try_parse_int(words[perft_index + 1])
         if ok: depth = parsed
     print("Nodes searched: {perft[board.side](board, depth)}")
+
+fn print_static_eval(board: *Board)
+    # Compare the live incremental NNUE state with a fresh full accumulator
+    # rebuild for exactly the same board. A non-zero delta exposes an update bug.
+    let incremental = evaluate(board)
+    let fresh_board = new Board
+    *fresh_board = *board
+    fresh_board.nnue = null
+    let rebuilt = evaluate(fresh_board)
+    let delta = incremental - rebuilt
+    let white_incremental = board.side == White ? incremental : -incremental
+    let white_rebuilt = board.side == White ? rebuilt : -rebuilt
+    let white_queens = board.pieces(White, Queen).count
+    let black_queens = board.pieces(Black, Queen).count
+    print("info string eval stm_cp {incremental} rebuilt_stm_cp {rebuilt} delta_cp {delta} white_cp {white_incremental} rebuilt_white_cp {white_rebuilt} white_queens {white_queens} black_queens {black_queens}")
+    nnue_free_state(fresh_board.nnue)
+    free(fresh_board)

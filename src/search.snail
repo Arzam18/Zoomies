@@ -1,3 +1,4 @@
+use score
 use alphabeta
 use fen
 
@@ -218,31 +219,27 @@ struct Search
         let elapsed = st.elapsed_ms()
         let nps = elapsed > 0 ? total_nodes * 1000 / elapsed : total_nodes
         var line: Line
-        zero(&line)
-        # Search scores are side-to-move relative; UCI scores are White relative.
-        let uci_score = board.side == White ? score : -score
+        # The option supplies White-relative display scores for the requested GUI.
+        # Disable it when the GUI already converts standard UCI scores itself.
+        let display_score = uci_white_perspective and board.side == Black ? -score : score
         line.add(format(line.rest(), "info depth {depth} seldepth {st.selective_depth} multipv 1 score "))
-        if uci_score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - uci_score + 1) / 2}"))
-        elif uci_score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + uci_score + 1) / 2)}"))
-        else: line.add(format(line.rest(), "cp {uci_score}"))
+        if display_score >= MateBound: line.add(format(line.rest(), "mate {(MateValue - display_score + 1) / 2}"))
+        elif display_score <= -MateBound: line.add(format(line.rest(), "mate {-((MateValue + display_score + 1) / 2)}"))
+        else: line.add(format(line.rest(), "cp {display_score}"))
         line.add(format(line.rest(), " nodes {total_nodes} nps {nps} hashfull {st.tt.hashfull()} time {elapsed} pv"))
-        add_principal_variation(st, &line, board, depth)
+        add_principal_variation(st, &line, board)
         line.send()
 
-    fn add_principal_variation(st: *SearchState, line: *Line, board: *Board, max_length: int)
+    fn add_principal_variation(st: *SearchState, line: *Line, board: *Board)
         var legal_moves_buffer: [MaxMoves]Move = undefined
         var played: [MaximumPly]Move = undefined
         var text: [16]u8 = undefined
-        let length = min(max_length, MaximumPly)
-        var current = st.pv_move
+        let stored_length = clamp(st.pv_length[0], 0, MaximumPly)
+        let length = stored_length > 0 ? stored_length : (st.pv_move != NoMove ? 1 : 0)
         var count = 0
 
-        # The root move comes from the completed root search. Continue from
-        # the TT only after applying and validating each move on the live board.
         while count < length
-            if count > 0
-                let entry = st.tt.probe(board.key)
-                current = entry.move
+            let current = stored_length > 0 ? st.pv_table[count] : st.pv_move
             if current == NoMove: break
 
             let n = legal_moves(board, &legal_moves_buffer[0])

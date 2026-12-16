@@ -7,6 +7,7 @@ fn quiescence[us: Side](st: *SearchState, board: *Board, alpha_in: int, beta: in
     const them = us.other
     var alpha = alpha_in
     if st.stop_requested: return 0
+    if ply < MaximumPly: st.pv_length[ply] = ply
     if st.node_count & 8191 == 0 and st.reached_limit()
         st.stop_requested = true
         return 0
@@ -86,10 +87,12 @@ fn quiescence[us: Side](st: *SearchState, board: *Board, alpha_in: int, beta: in
         if score > best_score
             best_score = score
             best_move = move
+            st.update_pv(ply, move)
+        if score > alpha
+            alpha = score
         if score >= beta
             st.tt.store(key, move, score_to_tt(score, ply), 0, Lower, tt_pv)
             return score
-        if score > alpha: alpha = score
 
     st.tt.store(key, best_move, score_to_tt(best_score, ply), 0, Upper, tt_pv)
     return best_score

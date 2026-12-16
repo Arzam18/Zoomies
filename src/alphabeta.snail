@@ -66,6 +66,7 @@ fn alpha_beta[us: Side](st: *SearchState, board: *Board, depth_in: int, alpha_in
     var alpha = alpha_in
     var beta = beta_in
     if st.stop_requested: return 0
+    if ply < MaximumPly: st.pv_length[ply] = ply
     if st.node_count & 8191 == 0 and st.reached_limit()
         st.stop_requested = true
         return 0
@@ -313,11 +314,14 @@ fn alpha_beta[us: Side](st: *SearchState, board: *Board, depth_in: int, alpha_in
         if score > best_score
             best_score = score
             best_move = move
+            # Preserve the best searched line even on an aspiration fail-low.
+            st.update_pv(ply, move)
             if ply == 0
                 st.pv_move = move
                 st.best_move_effort_nodes = st.node_count - root_nodes_before
 
-        if score > alpha: alpha = score
+        if score > alpha
+            alpha = score
         if alpha < beta: continue
 
         if not excluded_search

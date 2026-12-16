@@ -20,6 +20,8 @@ struct SearchState
     until_stopped: bool
     stop_requested: bool @volatile
     pv_move: Move
+    pv_table: [MaximumPly * MaximumPly]Move
+    pv_length: [MaximumPly]int
     best_move_effort_nodes: i64
     selective_depth: int
     root_depth: int
@@ -58,11 +60,24 @@ struct SearchState
         has_soft_limit = limits.soft_time_ms > 0
         node_limit = limits.max_nodes
         pv_move = NoMove
+        zero(&pv_length)
         best_move_effort_nodes = 0
         selective_depth = 0
         zero(&killers)
         for i in 0..MaximumPly
             played_piece_to[i] = -1
+
+
+    # Keep the actual searched principal variation. Do not reconstruct it from
+    # transposition-table entries, which may be absent or overwritten.
+    fn update_pv(ply: int, move: Move)
+        if ply < 0 or ply >= MaximumPly - 1: return
+        let row = ply * MaximumPly
+        pv_table[row + ply] = move
+        let child_end = clamp(pv_length[ply + 1], ply + 1, MaximumPly)
+        for i in ply + 1..child_end
+            pv_table[row + i] = pv_table[(ply + 1) * MaximumPly + i]
+        pv_length[ply] = child_end
 
     fn clear_history()
         zero(&quiet_history)
