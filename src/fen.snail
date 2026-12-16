@@ -14,9 +14,7 @@ extend Board
         let en_passant_field = next_word(fen, ref at)
         let clock_field = next_word(fen, ref at)
 
-        # Empty FEN squares must be explicit NoPiece values. Leaving these
-        # entries uninitialized can create phantom pieces on the board, which
-        # corrupts legal move generation and can make UCI return bestmove 0000.
+        # FEN digits describe empty squares; initialize every square to NoPiece.
         var placement: [64]Piece
         zero(&placement)
         var square = 56
